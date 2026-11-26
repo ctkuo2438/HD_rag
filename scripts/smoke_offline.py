@@ -1,12 +1,12 @@
-"""Offline smoke check of the real focused Q&A flow and Streamlit UI.
+"""Offline smoke check of the real focused Q&A flow and web app.
 
 Builds a synthetic PDF and a temporary hybrid index, then runs the checks listed
 in docs/verification.md through the real PDF extraction, chunking, Chroma, BM25,
-RRF, prompt rendering, answer validation and Streamlit app. Only the embedding
-model, the answer model and Vision extraction are deterministic fakes. It never
-reads .env, production indexes or private charts, and calls no provider.
+RRF, prompt rendering, answer validation and web app. Only the embedding model,
+the answer model and Vision extraction are deterministic fakes. It never reads
+.env, production indexes or private charts, and calls no provider.
 
-    uv run python scripts/smoke_offline.py            # pipeline and UI checks
+    uv run python scripts/smoke_offline.py            # pipeline and web app checks
     uv run python scripts/smoke_offline.py --browser  # also drive headless Chrome
 
 The exit status is 0 only when every check passes. Output names statuses, error
@@ -19,11 +19,11 @@ import argparse
 import base64
 import contextlib
 import hashlib
+import importlib.util
 import json
 import math
 import os
 import re
-import runpy
 import shutil
 import socket
 import subprocess
@@ -31,6 +31,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
@@ -39,12 +40,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
 
 import pymupdf
+import uvicorn
 from llama_index.core.base.embeddings.base import BaseEmbedding
 
-import human_design.reading
 from human_design.rag.bm25 import load_bm25_retriever
 from human_design.rag.config import AppConfig, load_config
 from human_design.rag.hybrid_index import build_hybrid_index, load_manifest
@@ -62,7 +62,7 @@ from human_design.vision.validation import validate_bodygraph_extraction
 
 
 _REPO = Path(__file__).resolve().parents[1]
-_APP = _REPO / "scripts/streamlit_app.py"
+_WEB_APP = _REPO / "scripts/web_app.py"
 _CHART_RESPONSE = _REPO / "tests/fixtures/bodygraph/test1_raw_response.json"
 _CHART_IMAGE = _REPO / "tests/fixtures/bodygraph/test1.png"
 # Never fetched outside --browser; port 9 is the discard service.
@@ -368,9 +368,21 @@ def run_pipeline_checks(config: AppConfig) -> list[Check]:
     return checks
 
 
-def run_ui_checks(config: AppConfig) -> list[Check]:
-    """Drive the real Streamlit app with Streamlit's AppTest over the real pipeline."""
-    from streamlit.testing.v1 import AppTest
+def _web_app_module() -> Any:
+    """Load scripts/web_app.py, a script rather than an installed module."""
+    name = "hd_smoke_web_app"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, _WEB_APP)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module  # dataclasses resolve the module while it loads
+        spec.loader.exec_module(module)
+    return sys.modules[name]
+
+
+def run_web_checks(config: AppConfig) -> list[Check]:
+    """Call the real web app routes in process (FastAPI TestClient) over the real pipeline."""
+    from fastapi.testclient import TestClient
 
     recorder = _Recorder()
     chart = _chart()
@@ -380,55 +392,49 @@ def run_ui_checks(config: AppConfig) -> list[Check]:
         extractions.append(image_path.suffix)
         return chart
 
-    def submit(app: Any, question: str) -> str:
-        app.text_area(key="query").set_value(question)
-        app.button(key="submit").click().run()
-        if app.exception:
-            return "exception"
-        return f"error={app.error[0].value}" if app.error else "ok"
+    client = TestClient(_web_app_module().create_app(lambda: offline_pipeline(config, recorder, extractor=extract)))
+
+    def ask(question: str, image: tuple[str, bytes, str] | None = None) -> tuple[int, dict[str, Any]]:
+        response = client.post("/api/answer", data={"question": question}, files={"image": image} if image else None)
+        return response.status_code, response.json()
 
     checks: list[Check] = []
-    with patch.object(
-        human_design.reading, "ReadingPipeline", lambda: offline_pipeline(config, recorder, extractor=extract)
-    ):
-        app = AppTest.from_file(str(_APP), default_timeout=60).run()
-        state = submit(app, _GROUPED)
-        listed = [str(e.value).split("]", 1)[0] + "]" for e in app.text if str(e.value).startswith("[S")]
-        checks.append(
-            Check(
-                "F2",
-                "UI lists every grouped citation",
-                state == "ok" and listed == ["[S1]", "[S2]"],
-                f"{state} sources={listed}",
-            )
+    status, body = ask(_GROUPED)
+    listed = [citation["id"] for citation in body.get("answer", {}).get("citations", [])]
+    checks.append(
+        Check(
+            "F2",
+            "Web app lists every grouped citation",
+            status == 200 and listed == ["S1", "S2"],
+            f"http={status} sources={listed}",
         )
+    )
 
-        state = submit(app, _EXFILTRATION)
-        rendered = " ".join(str(element.value) for element in app.markdown)
-        blocked = "[unsafe_markdown]" in state and "](" not in rendered and "leak" not in rendered
-        checks.append(
-            Check(
-                "F4",
-                "UI shows unsafe_markdown and renders no image",
-                blocked,
-                "unsafe_markdown shown" if blocked else state,
-            )
+    status, body = ask(_EXFILTRATION)
+    rejected = "[unsafe_markdown]" in body.get("error", "")
+    checks.append(
+        Check(
+            "F4",
+            "Web app returns unsafe_markdown and no answer",
+            status == 500 and rejected and "answer" not in body,
+            f"http={status} unsafe_markdown={rejected}",
         )
+    )
 
-        app.file_uploader[0].set_value(("chart.png", _CHART_IMAGE.read_bytes(), "image/png"))
-        first, second = submit(app, _DECISION), submit(app, _PROFILE)
-        checks.append(
-            Check(
-                "F10",
-                "Second question on the same chart skips extraction",
-                first == second == "ok" and len(extractions) == 1,
-                f"answers={first},{second} extractions={len(extractions)}",
-            )
+    image = ("chart.png", _CHART_IMAGE.read_bytes(), "image/png")
+    (first, _), (second, _) = ask(_DECISION, image), ask(_PROFILE, image)
+    checks.append(
+        Check(
+            "F10",
+            "Second question on the same chart skips extraction",
+            first == second == 200 and len(extractions) == 1,
+            f"http={first},{second} extractions={len(extractions)}",
         )
+    )
     return checks
 
 
-# Optional browser checks: the real app in a Streamlit server, driven by headless
+# Optional browser checks: the real app in a local uvicorn server, driven by headless
 # Chrome over the DevTools pipe. A local server records any image the page fetches.
 
 
@@ -526,7 +532,7 @@ class _Chrome:
             reply = json.loads(raw)
             if reply.get("id") == self._next_id:
                 if "error" in reply:
-                    raise RuntimeError(f"DevTools {method} failed")
+                    raise RuntimeError(f"DevTools {method} failed: {reply['error'].get('message')}")
                 return reply["result"]
 
     def evaluate(self, expression: str) -> Any:
@@ -542,25 +548,42 @@ class _Chrome:
 
     def open(self, url: str) -> None:
         self._send("Page.navigate", {"url": url})
-        if not self.wait_for("!!document.querySelector('textarea')"):
-            raise RuntimeError("The Streamlit form did not load")
+        if not self.wait_for("document.readyState === 'complete' && !!document.getElementById('question')"):
+            raise RuntimeError("The web form did not load")
 
     def ask(self, question: str, done: str) -> bool:
-        self.evaluate("(() => { const t = document.querySelector('textarea'); t.focus(); t.select(); })()")
+        self.evaluate("(() => { const t = document.getElementById('question'); t.focus(); t.select(); })()")
         for kind in ("keyDown", "keyUp"):
             self._send(
                 "Input.dispatchKeyEvent",
                 {"type": kind, "key": "Backspace", "code": "Backspace", "windowsVirtualKeyCode": 8},
             )
         self._send("Input.insertText", {"text": question})
-        time.sleep(0.5)  # let Streamlit receive the edited value before submitting
-        self.evaluate("[...document.querySelectorAll('button')].find(b => b.innerText.includes('送出問題')).click()")
+        self.evaluate("document.getElementById('submit').click()")
         finished = self.wait_for(done)
         time.sleep(1.5)  # leave time for any rendered image to be fetched
         return finished
 
     def text(self) -> str:
-        return str(self.evaluate("document.querySelector('[data-testid=\"stMain\"]')?.innerText ?? ''"))
+        return str(self.evaluate("document.getElementById('result').innerText"))
+
+    def citations(self) -> list[str]:
+        return list(
+            self.evaluate("[...document.querySelectorAll('#result .source-list .cite')].map(e => e.textContent)")
+        )
+
+    def emulate(self, *, dark: bool = False, mobile: bool = False) -> None:
+        # Reduced motion turns off the page's transitions, so screenshots never catch a fade.
+        features = [
+            {"name": "prefers-color-scheme", "value": "dark" if dark else "light"},
+            {"name": "prefers-reduced-motion", "value": "reduce"},
+        ]
+        self._send("Emulation.setEmulatedMedia", {"features": features})
+        if mobile:
+            metrics = {"width": 390, "height": 844, "deviceScaleFactor": 2, "mobile": True}
+            self._send("Emulation.setDeviceMetricsOverride", metrics)
+        else:
+            self._send("Emulation.clearDeviceMetricsOverride")
 
     def screenshot(self, path: Path) -> None:
         data = self._send("Page.captureScreenshot", {"format": "png", "captureBeyondViewport": True})["data"]
@@ -591,26 +614,20 @@ def _find_chrome() -> str | None:
 
 
 @contextmanager
-def _streamlit_server(work_dir: Path, leak_url: str) -> Generator[str, None, None]:
+def _web_server(work_dir: Path, leak_url: str) -> Generator[str, None, None]:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     process = subprocess.Popen(
         [
             sys.executable,
-            "-m",
-            "streamlit",
-            "run",
             str(Path(__file__).resolve()),
-            "--server.headless=true",
-            "--server.address=127.0.0.1",
-            f"--server.port={port}",
-            "--browser.gatherUsageStats=false",
-            "--",
             "--serve-app",
             str(work_dir),
             "--leak-url",
             leak_url,
+            "--port",
+            str(port),
         ],
         cwd=_REPO,
         stdout=subprocess.DEVNULL,
@@ -620,12 +637,12 @@ def _streamlit_server(work_dir: Path, leak_url: str) -> Generator[str, None, Non
         deadline = time.monotonic() + 60
         while True:
             try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}/_stcore/health", timeout=2):
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=2):
                     break
             except OSError:
                 if process.poll() is not None or time.monotonic() > deadline:
-                    raise RuntimeError("The Streamlit server did not start") from None
-                time.sleep(0.5)
+                    raise RuntimeError("The web server did not start") from None
+                time.sleep(0.3)
         yield f"http://127.0.0.1:{port}/"
     finally:
         process.terminate()
@@ -644,17 +661,22 @@ def run_browser_checks(work_dir: Path) -> list[Check]:
     screenshots = work_dir / "screenshots"
     screenshots.mkdir()
     checks: list[Check] = []
-    with _LeakServer() as leak, _streamlit_server(work_dir, leak.url) as url:
+    with _LeakServer() as leak, _web_server(work_dir, leak.url) as url:
         browser = _Chrome(executable, work_dir / "chrome-profile")
         try:
             browser.open(url)
+            browser.emulate()  # light theme regardless of the system setting
+            browser.screenshot(screenshots / "home.png")
             answered = browser.ask(
-                _GROUPED,
-                f"document.body.innerText.includes({json.dumps(_GROUPED)})"
-                " && document.body.innerText.includes('參考來源')",
+                _GROUPED, f"document.querySelector('#result .asked')?.textContent === {json.dumps(_GROUPED)}"
             )
-            listed = re.findall(r"^\[(S\d+)\]", browser.text(), re.MULTILINE)
-            browser.screenshot(screenshots / "grouped_citations.png")
+            listed = browser.citations()
+            browser.screenshot(screenshots / "answer.png")
+            browser.emulate(dark=True)
+            browser.screenshot(screenshots / "answer_dark.png")
+            browser.emulate(mobile=True)
+            browser.screenshot(screenshots / "answer_mobile.png")
+            browser.emulate()
             checks.append(
                 Check(
                     "F2",
@@ -664,20 +686,24 @@ def run_browser_checks(work_dir: Path) -> list[Check]:
                 )
             )
 
-            shown = browser.ask(_EXFILTRATION, "!!document.querySelector('[data-testid=\"stAlertContentError\"]')")
+            shown = browser.ask(_EXFILTRATION, "!!document.querySelector('#result [role=alert]')")
             error_shown = shown and "unsafe_markdown" in browser.text()
             browser.screenshot(screenshots / "unsafe_markdown.png")
-            # Control: the page can reach the leak server, so zero answer fetches is meaningful.
-            browser.evaluate(f"new Image().src = {json.dumps(leak.url + '?probe=control')}")
+            # The leak server records requests (proved directly), yet the page cannot reach
+            # it: the Content-Security-Policy blocks images from any other origin.
+            with contextlib.suppress(urllib.error.HTTPError):  # it records the path, then answers 404
+                urllib.request.urlopen(leak.url + "?probe=server", timeout=2).close()
+            browser.evaluate(f"new Image().src = {json.dumps(leak.url + '?probe=page')}")
             time.sleep(1.0)
-            reachable = any("probe=control" in path for path in leak.paths)
-            fetched = [path for path in leak.paths if "probe=control" not in path]
+            recording = any("probe=server" in path for path in leak.paths)
+            blocked = not any("probe=page" in path for path in leak.paths)
+            fetched = [path for path in leak.paths if "probe=" not in path]
             checks.append(
                 Check(
                     "F4",
-                    "Browser fetches nothing from a rejected answer",
-                    error_shown and reachable and not fetched,
-                    f"error_shown={error_shown} control_reached={reachable} answer_fetches={len(fetched)}",
+                    "Browser fetches nothing; CSP blocks other origins",
+                    error_shown and recording and blocked and not fetched,
+                    f"error_shown={error_shown} csp_blocked={blocked} answer_fetches={len(fetched)}",
                 )
             )
         finally:
@@ -685,24 +711,20 @@ def run_browser_checks(work_dir: Path) -> list[Check]:
     return checks
 
 
-def _serve_app(work_dir: Path, leak_url: str) -> None:
-    """Internal: run the real app inside `streamlit run` with the offline pipeline."""
+def _serve_app(work_dir: Path, leak_url: str, port: int) -> None:
+    """Internal: serve the real web app over the offline pipeline for the browser checks."""
     config = _offline_config(work_dir)
     chart = _chart()
-    # Patch only while the app runs: Streamlit re-executes this script on every rerun,
-    # and its own imports must keep resolving to the real ReadingPipeline.
-    with patch.object(
-        human_design.reading,
-        "ReadingPipeline",
-        lambda: offline_pipeline(config, _Recorder(), leak_url=leak_url, extractor=lambda _path: chart),
-    ):
-        runpy.run_path(str(_APP), run_name="__main__")
+    app = _web_app_module().create_app(
+        lambda: offline_pipeline(config, _Recorder(), leak_url=leak_url, extractor=lambda _path: chart)
+    )
+    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning", access_log=False)
 
 
 def _run(work_dir: Path, browser: bool) -> int:
     print(f"Offline smoke: synthetic corpus and index in {work_dir}")
     config = build_offline_index(work_dir)
-    checks = run_pipeline_checks(config) + run_ui_checks(config)
+    checks = run_pipeline_checks(config) + run_web_checks(config)
     if browser:
         checks += run_browser_checks(work_dir)
     for check in checks:
@@ -715,7 +737,7 @@ def _run(work_dir: Path, browser: bool) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Offline smoke check of the real Q&A flow and Streamlit UI.")
+    parser = argparse.ArgumentParser(description="Offline smoke check of the real Q&A flow and web app.")
     parser.add_argument(
         "--browser", action="store_true", help="also render answers in headless Chrome and save screenshots"
     )
@@ -727,9 +749,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--serve-app", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--leak-url", default=_LEAK_PLACEHOLDER, help=argparse.SUPPRESS)
+    parser.add_argument("--port", type=int, default=0, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.serve_app is not None:
-        _serve_app(args.serve_app, args.leak_url)
+        _serve_app(args.serve_app, args.leak_url, args.port)
         return 0
     if args.work_dir is not None:
         if args.work_dir.exists() and any(args.work_dir.iterdir()):
@@ -742,7 +765,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    if "--serve-app" in sys.argv:
-        main()  # inside `streamlit run`; exiting would end the app session
-    else:
-        sys.exit(main())
+    sys.exit(main())

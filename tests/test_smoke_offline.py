@@ -24,7 +24,7 @@ def load_smoke(monkeypatch):
 def test_offline_smoke_checks_pass_and_match_the_feature_map(monkeypatch, tmp_path):
     smoke = load_smoke(monkeypatch)
     config = smoke.build_offline_index(tmp_path / "smoke")
-    checks = smoke.run_pipeline_checks(config) + smoke.run_ui_checks(config)
+    checks = smoke.run_pipeline_checks(config) + smoke.run_web_checks(config)
 
     assert [f"{c.feature} {c.name}: {c.detail}" for c in checks if not c.passed] == []
     rows = re.findall(r"^\| (F\d+) \|(.*)\|$", FEATURE_MAP.read_text(encoding="utf-8"), re.MULTILINE)
