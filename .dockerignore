@@ -8,8 +8,8 @@
 !src/**
 !scripts/
 !scripts/*.py
-!.streamlit/
-!.streamlit/config.toml
+!scripts/web/
+!scripts/web/**
 
 **/__pycache__/
 **/*.py[cod]

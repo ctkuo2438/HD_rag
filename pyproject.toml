@@ -16,7 +16,6 @@ dependencies = [
     "pymupdf>=1.27.2.3",
     "python-dotenv>=1.2.2",
     "python-multipart>=0.0.32",
-    "streamlit>=1.64.0",
     "uvicorn>=0.49.0",
 ]
 
@@ -60,14 +59,14 @@ extend-select = [
     "TID251", # banned imports below
     "UP",     # modern syntax for the supported Python
 ]
-# The UI and docs are bilingual, so full-width punctuation is intentional.
+# Chinese query handling, test data and docs use full-width punctuation on purpose.
 ignore = ["RUF001", "RUF002", "RUF003"]
 
 [tool.ruff.lint.mccabe]
 max-complexity = 15
 
 [tool.ruff.lint.per-file-ignores]
-# CLIs and tests own printing, argument parsing, the UI and direct provider use.
+# CLIs and tests own printing, argument parsing, the web app and direct provider use.
 "scripts/**" = ["T20", "TID251"]
 "tests/**" = ["T20", "TID251"]
 # Provider boundaries: the only core modules that may import provider SDKs.
@@ -78,7 +77,9 @@ max-complexity = 15
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "argparse".msg = "Argument parsing belongs in scripts/."
-"streamlit".msg = "Core code must not depend on the UI; keep Streamlit in scripts/."
+"fastapi".msg = "Core code must not depend on the web app; keep it in scripts/."
+"starlette".msg = "Core code must not depend on the web app; keep it in scripts/."
+"uvicorn".msg = "Core code must not depend on the web app; keep it in scripts/."
 "openai".msg = "Import the OpenAI SDK only in a provider boundary module."
 "cohere".msg = "Import the Cohere SDK only in rag/reranker.py."
 "llama_index.embeddings.openai".msg = "Create OpenAI embeddings only in rag/embeddings.py."

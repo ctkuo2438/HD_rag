@@ -26,13 +26,12 @@ RUN useradd --create-home --uid 10001 app
 
 COPY --from=builder /app/.venv /app/.venv
 COPY scripts/ scripts/
-COPY .streamlit/config.toml .streamlit/config.toml
 
 USER app
 EXPOSE 8501
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3).close()"]
-CMD ["streamlit", "run", "scripts/streamlit_app.py", "--server.address=0.0.0.0", "--server.port=8501", "--server.headless=true"]
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/healthz', timeout=3).close()"]
+CMD ["python", "scripts/web_app.py", "--host", "0.0.0.0", "--port", "8501"]
 
 # The maintainer supplies a separate, local build context containing the existing
 # index. The normal source context still excludes storage and private inputs.

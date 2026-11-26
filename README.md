@@ -1,6 +1,6 @@
 # Human Design RAG
 
-Ask focused Human Design questions through a local Streamlit web app or CLI. Answers include book citations and can use relevant facts from an uploaded BodyGraph image.
+Ask focused Human Design questions through a local web app or CLI. Answers include book citations and can use relevant facts from an uploaded BodyGraph image.
 
 Ask about one topic: Authority, Profile, Gate, Channel, Center, Type, Strategy, or Definition. Full-chart readings remain deferred to Phase 3.1. Human Design is presented as reflective/experimental information, not scientifically validated medical guidance.
 
@@ -114,7 +114,7 @@ HD_VISION_REAL_API=1
 
 `HD_VISION_MODEL` controls image parsing; `HD_RAG_GENERATION_MODEL` controls the final answer and must support Responses API structured output. For knowledge-only questions, Vision can remain disabled. Other settings are listed in [.env.example](.env.example).
 
-Process-environment values override `.env`, including provider choices and opt-ins. Restart native Streamlit after changing settings.
+Process-environment values override `.env`, including provider choices and opt-ins. Restart the native web app after changing settings.
 
 ### 2. Prepare the hybrid index once
 
@@ -128,13 +128,15 @@ This sends PDF text to OpenAI for embeddings and incurs cost. The build writes `
 
 Normal questions reuse these artifacts. Existing indexes are not overwritten. See [rebuild details](docs/development.md#hybrid-index-rebuilds) when your PDFs or embedding model change.
 
-### 3. Start Streamlit or use the CLI
+### 3. Start the web app or use the CLI
 
 Start the web app and open http://127.0.0.1:8501; stop it with Ctrl+C:
 
 ```sh
-uv run streamlit run scripts/streamlit_app.py
+uv run python scripts/web_app.py
 ```
+
+By default it listens only on 127.0.0.1, port 8501; `--host` and `--port` change these (see `main()` in [scripts/web_app.py](scripts/web_app.py)).
 
 For a knowledge-only question through the CLI:
 
@@ -160,7 +162,7 @@ Arguments are defined in `_build_parser()` in [scripts/ask_human_design.py](scri
 | `--json` | Print one structured public answer instead of human-readable output. |
 | `-h`, `--help` | Show supported arguments without provider calls. |
 
-Each chart-image CLI command performs a new extraction. Streamlit reuses a validated chart within the same browser session. See the [CLI source map](docs/development.md#cli-source-map) for the other tools.
+Each chart-image CLI command performs a new extraction. The web app reuses a validated chart within the same browser session. See the [CLI source map](docs/development.md#cli-source-map) for the other tools.
 
 ### Optional Cohere reranking
 
@@ -172,7 +174,7 @@ HD_RAG_REAL_RERANK_API=1 \
 HD_VISION_REAL_API=1 \
 HD_RAG_REAL_EMBEDDINGS=1 \
 HD_RAG_REAL_GENERATION=1 \
-  uv run --extra rerank streamlit run scripts/streamlit_app.py
+  uv run --extra rerank python scripts/web_app.py
 ```
 
 Your OpenAI key, generation model, Cohere key/model, and local index must already be configured. The overrides apply to this process and do not modify `.env`. For CLI use, keep the same prefix and replace the command with `uv run --extra rerank python scripts/ask_human_design.py "Your question"`.
@@ -189,11 +191,11 @@ This rebuilds the app and mounts the host index selected by `HD_RAG_INDEX_DIR` (
 
 ## How the app works
 
-In Docker, one container runs Streamlit, the Python pipeline, and local Chroma/BM25. There is no separate database server. Dense retrieval uses a semantic query; BM25 uses a separate normalized lexical query. RRF combines their ranks, optional Cohere reranks the candidates, and final selected passages receive citation IDs such as `[S1]`.
+In Docker, one container runs the web app, the Python pipeline, and local Chroma/BM25. There is no separate database server. Dense retrieval uses a semantic query; BM25 uses a separate normalized lexical query. RRF combines their ranks, optional Cohere reranks the candidates, and final selected passages receive citation IDs such as `[S1]`.
 
 The chart-image facade reuses Phase 2 extraction, interpretation and validation to produce `BodyGraphExtractionResult`. The chart core receives that typed result, never image paths, bytes, or raw Vision JSON. Only relevant validated chart facts reach generation.
 
-The web app accepts PNG, JPEG, WebP and GIF images up to 20 MB. First extraction may take several minutes. Successful chart validation is cached in the current browser session; later questions reuse it but still perform retrieval and generation. Reloading the tab or restarting the server clears that cache. Temporary image files are deleted after processing; the upload remains in session memory.
+The web app accepts PNG, JPEG, WebP and GIF images up to 20 MB. First extraction may take several minutes. Successful chart validation is cached in server memory for the current browser session; later questions reuse it but still perform retrieval and generation. Closing the browser, two idle hours or restarting the server clears that cache. Temporary image files are deleted after processing, and the image itself is not kept.
 
 Full-reading requests ask for one topic (`needs_focus`). Invalid charts stop before retrieval (`invalid_chart`); missing reference evidence stops before generation (`insufficient_evidence`). Structured chart facts alone do not trigger generation.
 
@@ -201,7 +203,7 @@ Full-reading requests ask for one topic (`needs_focus`). Invalid charts stop bef
 
 Each user supplies and pays for their own API keys. OpenAI receives query text for embeddings, uploaded images for Vision, and selected passages/chart facts with the question for generation. Building a new index also sends PDF text for embeddings. Optional Cohere receives the semantic query and candidate passages. Uploaded images may contain personal information.
 
-Generation uses one structured OpenAI Responses request with `store=False` and no tools. Private chart metadata and structured local filesystem provenance stay out of prompts/public citations. User and passage text remain escaped, untrusted data. Native Streamlit binds to localhost; Docker publishes its web port only on localhost. Streamlit usage telemetry is disabled.
+Generation uses one structured OpenAI Responses request with `store=False` and no tools. Private chart metadata and structured local filesystem provenance stay out of prompts/public citations. User and passage text remain escaped, untrusted data. The native web app binds to localhost; Docker publishes its web port only on localhost. The page loads nothing from other origins.
 
 The release image distributes indexed book passages and vectors. Original PDFs, private images, keys and the maintainer's `.env` are excluded. Do not commit keys, `.env`, PDFs, private charts, generated storage or private outputs. Do not log full prompts, passages, provider payloads, credentials, image/base64 content or birth data.
 
@@ -228,9 +230,9 @@ git status --short
 
 Pyright runs on Node.js and uses an installed `node`; without one, its wrapper downloads Node on first use. `PYRIGHT_PYTHON_IGNORE_WARNINGS=1` skips the wrapper's online version check.
 
-To view the native web UI offline, use the same `env` prefix and replace `uv run pytest` with `uv run streamlit run scripts/streamlit_app.py`. Focused submissions then show safe configuration guidance.
+To view the native web UI offline, use the same `env` prefix and replace `uv run pytest` with `uv run python scripts/web_app.py`. Focused submissions then show safe configuration guidance.
 
-The default tests include an offline smoke check that runs the real pipeline and Streamlit app with fake providers. `uv run python scripts/smoke_offline.py --browser` also renders answers in headless Chrome. The [feature map](docs/verification.md) lists what each check verifies.
+The default tests include an offline smoke check that runs the real pipeline and web app with fake providers. `uv run python scripts/smoke_offline.py --browser` also renders answers in headless Chrome. The [feature map](docs/verification.md) lists what each check verifies.
 
 For an intentional paid answer review, check relevance, groundedness, useful citations, clarity, and reflective framing. Chart facts should match the validated chart; book claims should be supported by the cited passages. Answers must not provide diagnoses, guarantees, or substitute for medical, legal or financial advice.
 
