@@ -54,6 +54,7 @@ _FACT_LABELS = {
     "strategy": "Strategy",
     "profile": "Profile",
     "definition": "Definition",
+    "definition_group": "Definition Group",
     "not_self_theme": "Not-Self Theme",
     "signature": "Signature",
     "active_gate": "Active Gate",

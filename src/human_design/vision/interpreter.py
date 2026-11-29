@@ -119,6 +119,16 @@ def derive_defined_centers(active_channels: Iterable[str]) -> tuple[str, ...]:
     return tuple(center for center in CANONICAL_CENTERS if center in defined_centers)
 
 
+def derive_definition_groups(active_channels: Iterable[str]) -> tuple[tuple[str, ...], ...]:
+    """Return the connected groups of defined centers that determine Definition.
+
+    Centers keep canonical order within a group, and groups are ordered by their
+    first center, so the same channels always give the same groups.
+    """
+    channels = tuple(active_channels)
+    return _connected_components(_build_center_graph(derive_defined_centers(channels), channels))
+
+
 def _iter_activations(raw_vision: RawVisionExtraction) -> Iterable[Activation]:
     for column in (raw_vision.personality, raw_vision.design):
         for field_name in PLANETARY_FIELDS:
@@ -158,7 +168,7 @@ def _derive_definition(center_graph: _CenterGraph) -> str:
     if not center_graph:
         return "No Definition"
 
-    component_count = _count_connected_components(center_graph)
+    component_count = len(_connected_components(center_graph))
     if component_count == 1:
         return "Single Definition"
     if component_count == 2:
@@ -168,23 +178,25 @@ def _derive_definition(center_graph: _CenterGraph) -> str:
     return "Quadruple Split Definition"
 
 
-def _count_connected_components(graph: _CenterGraph) -> int:
+def _connected_components(graph: _CenterGraph) -> tuple[tuple[str, ...], ...]:
     visited: set[str] = set()
-    component_count = 0
+    components: list[tuple[str, ...]] = []
 
     for center in graph:
         if center in visited:
             continue
-        component_count += 1
+        component: set[str] = set()
         stack = [center]
         while stack:
             current = stack.pop()
             if current in visited:
                 continue
             visited.add(current)
+            component.add(current)
             stack.extend(graph[current] - visited)
+        components.append(tuple(c for c in CANONICAL_CENTERS if c in component))
 
-    return component_count
+    return tuple(components)
 
 
 def _derive_type(

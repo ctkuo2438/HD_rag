@@ -69,7 +69,7 @@ Queries must be nonblank and at most 2,000 Python characters before trimming. Br
 
 ### Fact selection and retrieval
 
-[reading/chart_context.py](../src/human_design/reading/chart_context.py) projects validated deterministic facts. [reading/query_builder.py](../src/human_design/reading/query_builder.py) selects existing facts by intent and never invents active Gates or Channels. Decision questions use Type, Authority and Strategy; Profile, Center, Gate, Channel and planetary questions use the matching focused facts and only useful context.
+[reading/chart_context.py](../src/human_design/reading/chart_context.py) projects validated deterministic facts. [reading/query_builder.py](../src/human_design/reading/query_builder.py) selects existing facts by intent and never invents active Gates or Channels. Decision questions use Type, Authority and Strategy; Profile, Center, Gate, Channel and planetary questions use the matching focused facts and only useful context. Definition questions also receive the connected groups of defined Centers, each with its Channels, computed by the same rule that derives the Definition label, so the answer can name the groups without inferring them. These groups reach the prompt but not the retrieval queries, which stay focused on Definition.
 
 Dense retrieval receives the semantic query; BM25 receives a separate lexical query. Sparse normalization supports English/Chinese aliases, canonical `G`/`Ego` and Gate/Channel/Profile forms without rewriting the semantic query. Adapters preserve raw scores and 1-based ranks.
 

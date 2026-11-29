@@ -12,6 +12,7 @@ from human_design.vision.interpreter import (
     derive_active_channels,
     derive_active_gates,
     derive_defined_centers,
+    derive_definition_groups,
     interpret_bodygraph,
 )
 from human_design.vision.models import (
@@ -442,6 +443,18 @@ def test_definition_uses_connected_components_with_coarse_split_taxonomy() -> No
         "Root",
     )
     assert single.derived_chart_data.basic_info.definition == "Single Definition"
+
+
+def test_definition_groups_match_the_definition_count_in_canonical_order() -> None:
+    assert derive_definition_groups(()) == ()
+    assert derive_definition_groups(("3-60", "10-57")) == (("G", "Spleen"), ("Sacral", "Root"))
+    assert derive_definition_groups(("3-60", "10-34", "30-41")) == (("G", "Sacral", "Solar Plexus", "Root"),)
+    labels = {0: "No Definition", 1: "Single Definition", 2: "Split Definition", 3: "Triple Split Definition"}
+    for gates in ((1, 2), (3, 60, 10, 57), (3, 60, 10, 34, 30, 41), (3, 60, 10, 57, 64, 47)):
+        chart = _interpret_gates(gates).derived_chart_data
+        groups = derive_definition_groups(chart.active_channels)
+        assert chart.basic_info.definition == labels[len(groups)]
+        assert sorted(c for group in groups for c in group) == sorted(chart.defined_centers)
 
 
 def test_unsupported_authority_returns_needs_review_warning() -> None:

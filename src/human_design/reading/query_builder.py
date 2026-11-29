@@ -93,6 +93,9 @@ _AUTHORITY_PHRASE = re.compile(
     re.I,
 )
 _GATE_LINE = re.compile(r"(?<![\d.])([1-9]\d?)\.([1-6])(?![\d.])")
+# Facts that help the answer but stay out of retrieval queries: definition groups
+# list Centers and Channels, which would pull retrieval away from Definition itself.
+_ANSWER_ONLY_FIELDS = frozenset({"definition_group"})
 
 
 def _contains(text: str, phrase: str) -> bool:
@@ -179,7 +182,9 @@ def _select_facts(query: str, normalized: str, context: ChartContext) -> tuple[C
         )
 
     def basic(*names: str) -> None:
-        add(lambda f: f.field in names)
+        # Definition always travels with the groups it counts.
+        wanted = {*names, "definition_group"} if "definition" in names else set(names)
+        add(lambda f: f.field in wanted)
 
     if planets or gate_lines:
         activations(gates or endpoints)
@@ -264,10 +269,11 @@ def build_retrieval_queries(
     original = validate_query(user_query)
     normalized = _normalized_query(original)
     selected = _select_facts(original, normalized, chart_context) if chart_context is not None else ()
+    query_facts = [f for f in selected if f.field not in _ANSWER_ONLY_FIELDS]
     dense = original
-    if selected:
-        dense += " Relevant chart facts: " + " ".join(_fact_sentence(f) for f in selected)
-    sparse = " ".join([normalized, *(_fact_terms(f) for f in selected)]).strip()
+    if query_facts:
+        dense += " Relevant chart facts: " + " ".join(_fact_sentence(f) for f in query_facts)
+    sparse = " ".join([normalized, *(_fact_terms(f) for f in query_facts)]).strip()
     _, channels, gate_lines = _entities(sparse)
     for channel in sorted(channels & set(ALL_CHANNELS)):
         sparse += " " + " ".join(f"Gate {g}" for g in channel.split("-"))

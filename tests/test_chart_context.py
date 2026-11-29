@@ -70,6 +70,29 @@ def test_unresolved_authority_is_not_projected_or_queried_as_a_fact(payload):
         assert all(f.field != "authority" for f in selected)
 
 
+def test_definition_groups_name_their_centers_and_channels(payload):
+    # 3-60 joins Sacral and Root, 10-57 joins G and Spleen: two groups, Split Definition.
+    gates = (3, 60, 10, 57)
+    for column in ("personality", "design"):
+        for index, planet in enumerate(PLANETARY_FIELDS):
+            payload[column][planet] = f"{gates[index % 4]}.{index % 6 + 1}"
+    payload.update(
+        visually_defined_centers=["G", "Sacral", "Spleen", "Root"],
+        visually_active_gates=list(gates),
+        visible_colored_channels=["3-60", "10-57"],
+        uncertain_items=[],
+    )
+    result = result_from_payload(payload)
+    assert result.validation_result.is_valid
+    assert result.derived_chart_data.basic_info.definition == "Split Definition"
+
+    groups = [(f.value, f.source_path) for f in build_chart_context(result).facts if f.field == "definition_group"]
+    assert groups == [
+        ("G, Spleen (Channels 10-57)", "derived_chart_data.defined_centers[definition_group=1]"),
+        ("Sacral, Root (Channels 3-60)", "derived_chart_data.defined_centers[definition_group=2]"),
+    ]
+
+
 def test_individual_facts_follow_canonical_order_even_if_input_lists_do_not(payload):
     result = result_from_payload(payload)
     derived = result.derived_chart_data
@@ -97,6 +120,9 @@ def test_individual_facts_follow_canonical_order_even_if_input_lists_do_not(payl
         selected = [f for f in facts if f.field == field]
         assert [f.value for f in selected] == expected
         assert [f.source_path for f in selected] == [f"derived_chart_data.{root}[{selector}={v}]" for v in expected]
+    original = build_chart_context(result_from_payload(payload)).facts
+    groups = [f for f in facts if f.field == "definition_group"]
+    assert groups and groups == [f for f in original if f.field == "definition_group"]
 
 
 def test_each_activation_has_column_planet_gate_line_and_exact_path(payload):

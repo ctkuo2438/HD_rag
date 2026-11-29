@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 from human_design.reading.chart_context import build_chart_context
+from human_design.reading.models import ChartContext
 from human_design.reading.query_builder import build_retrieval_queries
 from human_design.vision.interpreter import interpret_bodygraph
 from human_design.vision.models import BodyGraphExtractionResult
@@ -28,6 +29,8 @@ def channel(value):
 
 GATE42 = {gate(42), "raw_vision.personality.earth", "raw_vision.design.earth"}
 CHANNEL42 = {channel("42-53"), gate(42), gate(53)}
+# The fixture is Single Definition: one group holds every defined center.
+DEFINITION = basic("definition") | {"derived_chart_data.defined_centers[definition_group=1]"}
 
 
 @pytest.fixture
@@ -59,11 +62,11 @@ def context():
         ("What is Profile 4/6?", basic("profile")),
         ("Explain 4-6 Profile", basic("profile")),
         ("4/6人生角色是什麼？", basic("profile")),
-        ("What is Split Definition?", basic("definition")),
-        ("我的定義是什麼？", basic("definition")),
-        ("Explain my definition and type", basic("definition")),
+        ("What is Split Definition?", DEFINITION),
+        ("我的定義是什麼？", DEFINITION),
+        ("Explain my definition and type", DEFINITION),
         ("Explain my Profile and Gate 42", basic("profile") | GATE42),
-        ("How does my definition involve Channel 42-53?", basic("definition") | CHANNEL42),
+        ("How does my definition involve Channel 42-53?", DEFINITION | CHANNEL42),
         ("What should I understand about myself?", basic("type", "authority", "profile")),
         ("What should I reflect on in my career?", basic("type", "authority", "profile")),
         ("What can I reflect on about my relationships?", basic("type", "authority", "profile")),
@@ -275,13 +278,24 @@ def test_specific_gate_line_pairs_do_not_form_cross_product(context):
         ("What is Self-Projected Authority?", basic("authority")),
         (
             "How does my Definition involve the G Center?",
-            basic("definition") | {"derived_chart_data.defined_centers[center=G]"},
+            DEFINITION | {"derived_chart_data.defined_centers[center=G]"},
         ),
     ],
 )
 def test_additional_explicit_entity_combinations(context, query, expected):
     _, selected = build_retrieval_queries(query, context)
     assert {f.source_path for f in selected} == expected
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["What is Split Definition?", "Explain my definition and type", "How does my Definition involve the G Center?"],
+)
+def test_definition_groups_reach_the_answer_but_not_retrieval(context, query):
+    request, selected = build_retrieval_queries(query, context)
+    assert any(f.field == "definition_group" for f in selected)
+    without_groups = ChartContext(tuple(f for f in context.facts if f.field != "definition_group"))
+    assert build_retrieval_queries(query, without_groups)[0] == request
 
 
 @pytest.mark.parametrize(

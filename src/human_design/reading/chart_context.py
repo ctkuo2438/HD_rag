@@ -4,9 +4,11 @@ from human_design.reading.models import ChartContext, ChartFact
 from human_design.vision.constants import (
     ALL_CHANNELS,
     CANONICAL_CENTERS,
+    CHANNEL_TO_CENTERS,
     PLANETARY_FIELDS,
     UNRESOLVED_BASIC_INFO_VALUES,
 )
+from human_design.vision.interpreter import derive_definition_groups
 from human_design.vision.models import BodyGraphExtractionResult
 
 
@@ -27,6 +29,19 @@ def build_chart_context(bodygraph_result: BodyGraphExtractionResult) -> ChartCon
         for name in ("type", "authority", "profile", "strategy", "definition", "not_self_theme", "signature")
         if (value := getattr(derived.basic_info, name)) not in UNRESOLVED_BASIC_INFO_VALUES
     ]
+    # The groups behind the Definition label, from the same rule that counts them,
+    # so an answer can name them without inferring how channels join centers.
+    for number, group in enumerate(derive_definition_groups(derived.active_channels), 1):
+        channels = [
+            c for c in ALL_CHANNELS if c in derived.active_channels and set(CHANNEL_TO_CENTERS[c]) <= set(group)
+        ]
+        facts.append(
+            ChartFact(
+                "definition_group",
+                f"{', '.join(group)} (Channels {', '.join(channels)})",
+                f"derived_chart_data.defined_centers[definition_group={number}]",
+            )
+        )
     facts.extend(
         ChartFact("active_gate", gate, f"derived_chart_data.active_gates[gate={gate}]")
         for gate in sorted(set(derived.active_gates))
