@@ -1,7 +1,8 @@
-"""Offline contracts for the FastAPI web app, using its real routes and injected pipelines."""
+"""Offline contracts for the FastAPI chat app, using its real routes, a temporary history and injected pipelines."""
 
 import importlib.util
 import re
+import sqlite3
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -14,6 +15,7 @@ from fastapi.testclient import TestClient
 from human_design.rag.config import load_config
 from human_design.rag.models import RetrievedChunk
 from human_design.rag.reranker import NoOpReranker
+from human_design.reading.conversations import ConversationStore
 from human_design.reading.models import (
     AnswerResult,
     AnswerStatus,
@@ -41,6 +43,7 @@ OFFLINE = {
 }
 PRIVATE = "fake-key base64-private birth-date-1901 /private/chart.png full-private-passage"
 IMAGE = ("chart.png", b"synthetic-image", "image/png")
+HAN = re.compile("[㐀-鿿豈-﫿　-〿＀-￯]")
 
 
 @pytest.fixture(scope="module")
@@ -76,6 +79,16 @@ def offline(monkeypatch, tmp_path):
     forbidden.assert_not_called()
 
 
+@pytest.fixture
+def db_path(tmp_path):
+    return tmp_path / "history/web_app.sqlite3"
+
+
+@pytest.fixture
+def store(db_path):
+    return ConversationStore(db_path)
+
+
 def result(status=AnswerStatus.OK):
     if status is not AnswerStatus.OK:
         return AnswerResult(status, "Please choose a focused topic or check the available evidence.")
@@ -97,17 +110,18 @@ def fake():
     return service, Mock(return_value=service)
 
 
-def client(web, factory=None):
-    return TestClient(web.create_app() if factory is None else web.create_app(factory))
+def client(web, store, factory=None):
+    return TestClient(web.create_app(store) if factory is None else web.create_app(store, factory))
 
 
-def ask(c, question="How should I make decisions?", image=None):
-    return c.post("/api/answer", data={"question": question}, files={"image": image} if image else None)
+def ask(c, question="How should I make decisions?", image=None, conversation=None):
+    data = {"question": question} | ({"conversation_id": conversation} if conversation else {})
+    return c.post("/api/answer", data=data, files={"image": image} if image else None)
 
 
-def test_page_assets_and_health_load_without_a_pipeline(web, fake):
+def test_page_assets_and_health_load_without_a_pipeline(web, store, fake):
     _, constructor = fake
-    c = client(web, constructor)
+    c = client(web, store, constructor)
     page = c.get("/")
     assert page.status_code == 200 and page.headers["content-type"].startswith("text/html")
     assert 'id="question"' in page.text and 'maxlength="2000"' in page.text and 'type="file"' in page.text
@@ -121,6 +135,8 @@ def test_page_assets_and_health_load_without_a_pipeline(web, fake):
     assert c.get("/healthz").json() == {"status": "ok"}
     for hidden in ("/docs", "/redoc", "/openapi.json"):
         assert c.get(hidden).status_code == 404
+    assert c.get("/api/conversations").json() == {"conversations": []}
+    assert "set-cookie" not in c.get("/api/conversations").headers
     constructor.assert_not_called()
 
 
@@ -134,19 +150,18 @@ def test_page_loads_nothing_from_other_origins():
 
 def test_interface_text_is_english(web):
     # Questions may still be asked in Chinese; only the interface itself is English.
-    han = re.compile(r"[㐀-鿿豈-﫿　-〿＀-￯]")
     assert '<html lang="en">' in (ROOT / "scripts/web/index.html").read_text(encoding="utf-8")
     for path in (ROOT / "scripts/web").rglob("*"):
         if path.is_file():
-            assert not han.search(path.read_text(encoding="utf-8")), path
+            assert not HAN.search(path.read_text(encoding="utf-8")), path
     messages = [*web._FACT_LABELS.values(), web._INVALID_QUESTION, web._INVALID_IMAGE_TYPE]
-    messages += [web._INVALID_IMAGE_SIZE, web._RESUBMIT, web._UNEXPECTED]
-    assert not [message for message in messages if han.search(message)]
+    messages += [web._INVALID_IMAGE_SIZE, web._RESUBMIT, web._UNKNOWN_CONVERSATION, web._UNEXPECTED]
+    assert not [message for message in messages if HAN.search(message)]
 
 
-def test_responses_carry_security_headers_and_answers_are_not_cached(web, fake):
+def test_responses_carry_security_headers_and_answers_are_not_cached(web, store, fake):
     _, constructor = fake
-    c = client(web, constructor)
+    c = client(web, store, constructor)
     page, answer = c.get("/"), ask(c)
     for response in (page, answer):
         policy = response.headers["content-security-policy"]
@@ -155,29 +170,105 @@ def test_responses_carry_security_headers_and_answers_are_not_cached(web, fake):
         assert response.headers["x-content-type-options"] == "nosniff"
         assert response.headers["referrer-policy"] == "no-referrer"
     assert answer.headers["cache-control"] == "no-store"
+    assert c.get("/api/conversations").headers["cache-control"] == "no-store"
     assert page.headers["cache-control"] == "no-cache"
 
 
-def test_knowledge_answer_returns_only_public_display_fields(web, fake):
+def test_knowledge_answer_starts_a_saved_conversation_with_only_public_fields(web, store, fake, db_path):
     service, constructor = fake
-    response = ask(client(web, constructor), "  What is Sacral Authority?  ")
+    c = client(web, store, constructor)
+    response = ask(c, "  What is Sacral Authority?  ")
     assert response.status_code == 200
     service.answer_knowledge_question.assert_called_once_with(KnowledgeQuestionRequest("What is Sacral Authority?"))
     service.answer_chart_image_question.assert_not_called()
-    answer = response.json()["answer"]
-    assert answer["question"] == "What is Sacral Authority?"
+    body = response.json()
+    assert body["conversation"]["title"] == "What is Sacral Authority?" and body["conversation"]["chart_name"] is None
+    message = body["message"]
+    assert message["question"] == "What is Sacral Authority?" and message["chart_name"] is None
+    answer = message["answer"]
     assert answer["status"] == "ok" and answer["tone"] == "answer" and answer["text"] is None
     assert "<strong>reflective</strong>" in answer["html"] and "[S1]" in answer["html"]
     assert answer["citations"] == [{"id": "S1", "source": "reference.pdf", "page": "7"}]
     assert answer["chart_facts"] == [{"label": "Authority", "value": "Sacral"}]
     assert answer["warnings"] == ["This is reflective information."]
+    stored = db_path.read_bytes()
     for forbidden in ("canonical-test-id", "derived_chart_data", "dense_score", "rrf_score"):
-        assert forbidden not in response.text
-    assert "set-cookie" not in response.headers  # knowledge questions need no session
+        assert forbidden not in response.text and forbidden.encode() not in stored
+    cookie = response.headers["set-cookie"]
+    assert "hd_owner=" in cookie and "HttpOnly" in cookie and "SameSite=strict" in cookie and "Max-Age=" in cookie
+
+
+def test_history_lists_reads_and_continues_conversations(web, store, fake):
+    service, constructor = fake
+    c = client(web, store, constructor)
+    first = ask(c, "What is Sacral Authority?").json()["conversation"]
+    second = ask(c, "What is a Projector?").json()["conversation"]
+    follow_up = ask(c, "And its Strategy?", conversation=first["id"])
+    assert follow_up.status_code == 200 and follow_up.json()["conversation"]["id"] == first["id"]
+    listed = c.get("/api/conversations").json()["conversations"]
+    assert [entry["id"] for entry in listed] == [first["id"], second["id"]]
+    opened = c.get(f"/api/conversations/{first['id']}").json()
+    assert opened["conversation"]["title"] == "What is Sacral Authority?"
+    assert [m["question"] for m in opened["messages"]] == ["What is Sacral Authority?", "And its Strategy?"]
+    assert "<strong>reflective</strong>" in opened["messages"][1]["answer"]["html"]
+    assert service.answer_knowledge_question.call_count == 3
+
+
+def test_deleting_a_conversation_removes_it_for_good(web, store, fake):
+    _, constructor = fake
+    c = client(web, store, constructor)
+    conversation = ask(c).json()["conversation"]["id"]
+    assert c.delete(f"/api/conversations/{conversation}").status_code == 204
+    assert c.get(f"/api/conversations/{conversation}").status_code == 404
+    assert c.delete(f"/api/conversations/{conversation}").status_code == 404
+    assert c.get("/api/conversations").json() == {"conversations": []}
+    assert ask(c, conversation=conversation).status_code == 404
+
+
+@pytest.mark.parametrize("conversation", ["A" * 22, "not-a-valid-id", "../" * 8])
+def test_unknown_or_malformed_conversations_stop_before_the_pipeline(web, store, fake, conversation):
+    _, constructor = fake
+    c = client(web, store, constructor)
+    ask(c)  # this browser now has an owner
+    constructor.reset_mock()
+    response = ask(c, conversation=conversation, image=IMAGE)
+    assert response.status_code == 404 and "no longer exists" in response.json()["error"]
+    constructor.assert_not_called()
+
+
+def test_each_browser_sees_only_its_own_history(web, store, fake):
+    _, constructor = fake
+    app = web.create_app(store, constructor)
+    owner, stranger = TestClient(app), TestClient(app)  # same server, separate cookie jars
+    conversation = ask(owner).json()["conversation"]["id"]
+    assert stranger.get("/api/conversations").json() == {"conversations": []}
+    assert stranger.get(f"/api/conversations/{conversation}").status_code == 404
+    assert stranger.delete(f"/api/conversations/{conversation}").status_code == 404
+    assert ask(stranger, conversation=conversation).status_code == 404
+    assert len(owner.get(f"/api/conversations/{conversation}").json()["messages"]) == 1
+
+
+def test_an_owner_id_the_server_did_not_issue_is_never_adopted(web, store, fake):
+    _, constructor = fake
+    app = web.create_app(store, constructor)
+    ask(TestClient(app))
+    stranger = TestClient(app, cookies={"hd_owner": "A" * 43})
+    response = ask(stranger)
+    assert response.status_code == 200
+    assert "A" * 43 not in response.headers["set-cookie"] and not store.has_owner("A" * 43)
+
+
+def test_history_survives_a_server_restart(web, db_path, fake):
+    _, constructor = fake
+    first = TestClient(web.create_app(ConversationStore(db_path), constructor))
+    conversation = ask(first).json()["conversation"]["id"]
+    restarted = TestClient(web.create_app(ConversationStore(db_path), constructor), cookies=first.cookies)
+    assert [entry["id"] for entry in restarted.get("/api/conversations").json()["conversations"]] == [conversation]
+    assert ask(restarted, "And my Strategy?", conversation=conversation).status_code == 200
 
 
 @pytest.mark.parametrize("failure", [False, True])
-def test_chart_upload_uses_safe_temporary_path_and_always_cleans_it(web, fake, tmp_path, failure):
+def test_chart_upload_uses_safe_temporary_path_and_always_cleans_it(web, store, fake, tmp_path, failure):
     service, constructor = fake
     paths = []
 
@@ -193,40 +284,45 @@ def test_chart_upload_uses_safe_temporary_path_and_always_cleans_it(web, fake, t
         return result()
 
     service.answer_chart_image_question.side_effect = answer_image
-    response = ask(client(web, constructor), image=("../../private-name.png", b"synthetic-image", "image/png"))
+    response = ask(client(web, store, constructor), image=("../../private-name.png", b"synthetic-image", "image/png"))
     service.answer_chart_image_question.assert_called_once()
     service.answer_knowledge_question.assert_not_called()
     assert paths and not paths[0].exists() and not paths[0].parent.exists()
     assert (response.status_code == 500) is failure
-    for value in (*PRIVATE.split(), str(paths[0]), "private-name"):
+    for value in (*PRIVATE.split(), str(paths[0]), "../"):
         assert value not in response.text
+    if failure:
+        assert "private-name" not in response.text
+    else:
+        # The fake pipeline never validated a chart, so nothing is attached.
+        assert response.json()["message"]["chart_name"] is None
 
 
 @pytest.mark.parametrize("query", ["", " \n "], ids=["empty", "blank"])
-def test_invalid_query_stops_before_pipeline_or_upload_processing(web, fake, query, monkeypatch):
+def test_invalid_query_stops_before_pipeline_or_upload_processing(web, store, fake, query, monkeypatch):
     service, constructor = fake
     monkeypatch.setattr("tempfile.TemporaryDirectory", Mock(side_effect=AssertionError("no image copy")))
-    response = ask(client(web, constructor), query, IMAGE)
+    response = ask(client(web, store, constructor), query, IMAGE)
     assert response.status_code == 400 and "1 to 2,000" in response.json()["error"]
     assert "set-cookie" not in response.headers
     constructor.assert_not_called()
     service.answer_chart_image_question.assert_not_called()
 
 
-def test_query_limit_is_enforced_before_reading_upload(web, fake):
+def test_query_limit_is_enforced_before_reading_upload(web, store, fake):
     _, constructor = fake
     upload = web.ImageUpload("chart.png", 10, Mock(side_effect=AssertionError("must not read")))
-    session = web.SessionCharts(web.ChartSessions(), None)
+    owner = web.Owner(store, None)
     with pytest.raises(InvalidQuestionError):
-        web.answer_question("界" * 2001, upload, new_pipeline=constructor, charts=session)
+        web.answer_question("界" * 2001, upload, None, owner=owner, store=store, new_pipeline=constructor)
     upload.read.assert_not_called()
     constructor.assert_not_called()
-    assert session.session_id is None
+    assert owner.existing is None
 
 
-def test_exactly_2000_characters_can_be_submitted(web, fake):
+def test_exactly_2000_characters_can_be_submitted(web, store, fake):
     service, constructor = fake
-    assert ask(client(web, constructor), "界" * 2000).status_code == 200
+    assert ask(client(web, store, constructor), "界" * 2000).status_code == 200
     service.answer_knowledge_question.assert_called_once_with(KnowledgeQuestionRequest("界" * 2000))
 
 
@@ -235,20 +331,21 @@ def test_exactly_2000_characters_can_be_submitted(web, fake):
     [("private.txt", 10), ("chart.png", 0), ("chart.png", 20 * 1024 * 1024 + 1)],
     ids=["unsupported-type", "empty-file", "over-limit"],
 )
-def test_invalid_upload_stops_before_reading_bytes_or_constructing_pipeline(web, fake, name, size):
+def test_invalid_upload_stops_before_reading_bytes_or_constructing_pipeline(web, store, fake, name, size):
     _, constructor = fake
     upload = web.ImageUpload(name, size, Mock(side_effect=AssertionError("must not read")))
-    session = web.SessionCharts(web.ChartSessions(), None)
+    owner = web.Owner(store, None)
     with pytest.raises(web.InvalidUploadError) as caught:
-        web.answer_question("What is Authority?", upload, new_pipeline=constructor, charts=session)
+        web.answer_question("What is Authority?", upload, None, owner=owner, store=store, new_pipeline=constructor)
     assert name not in str(caught.value)
     upload.read.assert_not_called()
     constructor.assert_not_called()
+    assert owner.existing is None
 
 
-def test_upload_type_and_empty_file_errors_reach_the_page_without_the_filename(web, fake):
+def test_upload_type_and_empty_file_errors_reach_the_page_without_the_filename(web, store, fake):
     _, constructor = fake
-    c = client(web, constructor)
+    c = client(web, store, constructor)
     wrong = ask(c, image=("private-notes.txt", b"text", "text/plain"))
     empty = ask(c, image=("private-chart.png", b"", "image/png"))
     assert wrong.status_code == empty.status_code == 400
@@ -257,9 +354,9 @@ def test_upload_type_and_empty_file_errors_reach_the_page_without_the_filename(w
     constructor.assert_not_called()
 
 
-def test_oversized_or_unsized_requests_are_rejected_before_parsing(web, fake):
+def test_oversized_or_unsized_requests_are_rejected_before_parsing(web, store, fake):
     _, constructor = fake
-    c = client(web, constructor)
+    c = client(web, store, constructor)
     too_large = c.post("/api/answer", content=b"x", headers={"content-length": str(21 * 1024 * 1024)})
     assert too_large.status_code == 413 and "20 MB" in too_large.json()["error"]
     chunked = c.post(
@@ -269,9 +366,9 @@ def test_oversized_or_unsized_requests_are_rejected_before_parsing(web, fake):
     constructor.assert_not_called()
 
 
-def test_malformed_form_errors_never_echo_submitted_values(web, fake):
+def test_malformed_form_errors_never_echo_submitted_values(web, store, fake):
     _, constructor = fake
-    response = client(web, constructor).post(
+    response = client(web, store, constructor).post(
         "/api/answer", data={"question": "What is Authority?", "image": "private-not-a-file"}
     )
     assert response.status_code == 400
@@ -281,10 +378,10 @@ def test_malformed_form_errors_never_echo_submitted_values(web, fake):
 
 @pytest.mark.parametrize("query", ["Give me a complete reading of my chart.", "完整解讀我的人類圖"])
 @pytest.mark.parametrize("with_image", [False, True])
-def test_broad_question_uses_existing_guard_without_providers(web, query, with_image):
-    response = ask(client(web), query, IMAGE if with_image else None)
+def test_broad_question_uses_existing_guard_without_providers(web, store, query, with_image):
+    response = ask(client(web, store), query, IMAGE if with_image else None)
     assert response.status_code == 200
-    answer = response.json()["answer"]
+    answer = response.json()["message"]["answer"]
     assert answer["status"] == "needs_focus" and answer["tone"] == "info" and answer["html"] is None
     assert "specific topic" in answer["text"]
 
@@ -292,52 +389,58 @@ def test_broad_question_uses_existing_guard_without_providers(web, query, with_i
 @pytest.mark.parametrize(
     "status", [AnswerStatus.INVALID_CHART, AnswerStatus.INSUFFICIENT_EVIDENCE, AnswerStatus.NEEDS_FOCUS]
 )
-def test_normal_non_answer_results_are_shown_as_plain_notices(web, fake, status):
+def test_normal_non_answer_results_are_shown_as_plain_notices(web, store, fake, status):
     service, constructor = fake
     service.answer_knowledge_question.return_value = result(status)
-    answer = ask(client(web, constructor)).json()["answer"]
+    answer = ask(client(web, store, constructor)).json()["message"]["answer"]
     assert answer["status"] == status.value and answer["tone"] == "info"
     assert answer["html"] is None and "focused topic" in answer["text"]
     assert answer["citations"] == []
 
 
-def test_unexpected_failure_hides_private_details_from_page_and_logs(web, fake, caplog):
+def test_unexpected_failure_hides_private_details_from_page_logs_and_history(web, store, fake, caplog):
     service, constructor = fake
     service.answer_knowledge_question.side_effect = RuntimeError(PRIVATE)
-    response = ask(client(web, constructor), "What is Gate 42?")
-    assert response.status_code == 500 and "answer" not in response.json()
+    c = client(web, store, constructor)
+    response = ask(c, "What is Gate 42?")
+    assert response.status_code == 500 and set(response.json()) == {"error"}
     assert all(value not in response.text + caplog.text for value in PRIVATE.split())
+    assert c.get("/api/conversations").json() == {"conversations": []}  # failures are not saved
 
 
-def test_safe_operational_error_keeps_actionable_configuration_hint(web, fake):
+def test_safe_operational_error_keeps_actionable_configuration_hint(web, store, fake):
     service, constructor = fake
     service.answer_knowledge_question.side_effect = ReadingPipelineError(
         "Enable HD_RAG_REAL_GENERATION=1 for real generation"
     )
-    response = ask(client(web, constructor))
+    response = ask(client(web, store, constructor))
     assert response.status_code == 500 and "HD_RAG_REAL_GENERATION" in response.json()["error"]
 
 
 @pytest.mark.parametrize("with_image,variable", [(False, "HD_RAG_REAL_EMBEDDINGS"), (True, "HD_VISION_REAL_API")])
-def test_process_offline_flags_override_dotenv_opt_ins(web, monkeypatch, tmp_path, with_image, variable):
+def test_process_offline_flags_override_dotenv_opt_ins(web, store, monkeypatch, tmp_path, with_image, variable):
     (tmp_path / ".env").write_text(
         "OPENAI_API_KEY=fake-key\nCOHERE_API_KEY=fake-cohere-key\n"
         "HD_RAG_REAL_EMBEDDINGS=1\nHD_RAG_REAL_GENERATION=1\n"
         "HD_RAG_RERANK_PROVIDER=cohere\nHD_RAG_REAL_RERANK_API=1\nHD_VISION_REAL_API=1\n"
     )
     monkeypatch.chdir(tmp_path)
-    response = ask(client(web), image=IMAGE if with_image else None)
+    response = ask(client(web, store), image=IMAGE if with_image else None)
     assert response.status_code == 500 and variable in response.json()["error"]
     assert "fake-key" not in response.text and "fake-cohere-key" not in response.text
 
 
-def test_answer_markdown_never_renders_raw_html(web, fake):
+def test_answer_markdown_never_renders_raw_html(web, store, fake):
     service, constructor = fake
     service.answer_knowledge_question.return_value = AnswerResult(
         AnswerStatus.OK, '<img src="x" onerror="alert(1)">Reflective answer [S1]', citations=result().citations
     )
-    html = ask(client(web, constructor)).json()["answer"]["html"]
+    c = client(web, store, constructor)
+    reply = ask(c).json()
+    html = reply["message"]["answer"]["html"]
     assert "&lt;img" in html and "<img" not in html
+    saved = c.get(f"/api/conversations/{reply['conversation']['id']}").json()["messages"][0]["answer"]["html"]
+    assert saved == html
 
 
 def test_renderer_shows_links_and_images_as_text(web):
@@ -398,28 +501,30 @@ def chart_flow():
     )
 
 
-def test_same_image_reuses_validated_chart_but_reselects_facts_and_answers(web, chart_flow, monkeypatch):
-    c = client(web, chart_flow.factory)
-    first = ask(c, image=IMAGE)
+def test_a_conversation_keeps_its_chart_for_later_questions(web, store, chart_flow, monkeypatch, db_path):
+    c = client(web, store, chart_flow.factory)
+    first = ask(c, image=("Rina chart.png", b"synthetic-image", "image/png"))
     assert first.status_code == 200
-    cookie = first.headers["set-cookie"]
-    assert "hd_session=" in cookie and "HttpOnly" in cookie and "SameSite=strict" in cookie
+    conversation = first.json()["conversation"]
+    assert conversation["chart_name"] == "Rina chart.png"
+    assert first.json()["message"]["chart_name"] == "Rina chart.png"
     first_prompt = chart_flow.generator.call_args.args[0]
     assert {fact.field for fact in first_prompt.chart_facts} == {"type", "authority", "strategy"}
-    # A cache hit must use the typed chart core without creating another image file.
+    # A later question uses the saved typed chart without the image or another file.
     monkeypatch.setattr("tempfile.TemporaryDirectory", Mock(side_effect=AssertionError("no image copy")))
-    second = ask(c, "Explain my Profile", IMAGE)
-    assert second.status_code == 200 and "set-cookie" not in second.headers
+    second = ask(c, "How many channels do I have?", conversation=conversation["id"])
+    assert second.status_code == 200 and second.json()["message"]["chart_name"] is None
     chart_flow.extractor.assert_called_once()
     assert chart_flow.generator.call_count == 2
     assert chart_flow.dense.retrieve.call_count == chart_flow.sparse.retrieve.call_count == 2
-    assert [f.field for f in chart_flow.generator.call_args.args[0].chart_facts] == ["profile"]
+    assert {f.field for f in chart_flow.generator.call_args.args[0].chart_facts} == {"active_channel"}
     for private in ("Synthetic reference passage.", "raw_vision", "derived_chart_data"):
         assert private not in first.text + second.text
+    assert b"synthetic-image" not in db_path.read_bytes()  # images are never stored
 
 
-def test_image_cache_uses_content_not_filename_and_can_revisit_an_image(web, chart_flow):
-    c = client(web, chart_flow.factory)
+def test_saved_charts_are_found_by_content_across_conversations(web, store, chart_flow):
+    c = client(web, store, chart_flow.factory)
     uploads = [
         ("chart.png", b"image-a", 1),
         ("renamed.png", b"image-a", 1),
@@ -427,34 +532,32 @@ def test_image_cache_uses_content_not_filename_and_can_revisit_an_image(web, cha
         ("chart.png", b"image-a", 2),
     ]
     for name, content, expected_extractions in uploads:
-        assert ask(c, image=(name, content, "image/png")).status_code == 200
+        reply = ask(c, image=(name, content, "image/png"))  # a new conversation each time
+        assert reply.status_code == 200 and reply.json()["conversation"]["chart_name"] == name
         assert chart_flow.extractor.call_count == expected_extractions
     assert chart_flow.generator.call_count == 4
 
 
-def test_chart_cache_is_not_shared_between_browser_sessions(web, chart_flow):
-    app = web.create_app(chart_flow.factory)
+def test_a_new_image_replaces_the_conversation_chart(web, store, chart_flow):
+    c = client(web, store, chart_flow.factory)
+    conversation = ask(c, image=("a.png", b"image-a", "image/png")).json()["conversation"]["id"]
+    replaced = ask(c, "Explain my Profile", ("b.png", b"image-b", "image/png"), conversation=conversation)
+    assert replaced.json()["conversation"]["chart_name"] == "b.png"
+    assert chart_flow.extractor.call_count == 2
+
+
+def test_saved_charts_are_not_shared_between_browsers(web, store, chart_flow):
+    app = web.create_app(store, chart_flow.factory)
     for _ in range(2):
         c = TestClient(app)  # a new browser: same server, empty cookie jar
-        assert ask(c, image=("chart.png", b"same-image", "image/png")).status_code == 200
-        assert ask(c, "Explain my Profile", ("chart.png", b"same-image", "image/png")).status_code == 200
+        conversation = ask(c, image=("chart.png", b"same-image", "image/png")).json()["conversation"]["id"]
+        assert ask(c, "Explain my Profile", conversation=conversation).status_code == 200
     assert chart_flow.extractor.call_count == 2
     assert chart_flow.generator.call_count == 4
 
 
-def test_a_session_id_the_server_did_not_issue_is_never_adopted(web, chart_flow):
-    app = web.create_app(chart_flow.factory)
-    owner = TestClient(app)
-    ask(owner, image=IMAGE)
-    stranger = TestClient(app, cookies={"hd_session": "A" * 43})
-    response = ask(stranger, "Explain my Profile", IMAGE)
-    assert response.status_code == 200
-    assert "A" * 43 not in response.headers["set-cookie"]
-    assert chart_flow.extractor.call_count == 2
-
-
 @pytest.mark.parametrize("failure", ["invalid-chart", "extraction-error"])
-def test_failed_or_invalid_extractions_are_not_cached(web, chart_flow, failure, caplog):
+def test_failed_or_invalid_extractions_are_not_saved(web, store, chart_flow, failure, caplog, db_path):
     raw = replace(chart_flow.chart.raw_vision, personality=replace(chart_flow.chart.raw_vision.personality, sun=None))
     derived = interpret_bodygraph(raw)
     invalid = BodyGraphExtractionResult(
@@ -467,23 +570,27 @@ def test_failed_or_invalid_extractions_are_not_cached(web, chart_flow, failure, 
         invalid if failure == "invalid-chart" else RuntimeError(PRIVATE),
         chart_flow.chart,
     ]
-    c = client(web, chart_flow.factory)
+    c = client(web, store, chart_flow.factory)
     first = ask(c, image=("chart.png", b"retry-image", "image/png"))
     chart_flow.generator.assert_not_called()
     chart_flow.dense.retrieve.assert_not_called()
     chart_flow.sparse.retrieve.assert_not_called()
     if failure == "invalid-chart":
-        assert first.json()["answer"]["status"] == "invalid_chart"
+        assert first.json()["message"]["answer"]["status"] == "invalid_chart"
+        assert first.json()["conversation"]["chart_name"] is None
     else:
         assert first.status_code == 500
-    assert ask(c, image=("chart.png", b"retry-image", "image/png")).status_code == 200
-    assert ask(c, "Explain my Profile", ("chart.png", b"retry-image", "image/png")).status_code == 200
+    retried = ask(c, image=("chart.png", b"retry-image", "image/png"))
+    assert retried.status_code == 200
+    follow_up = ask(c, "Explain my Profile", conversation=retried.json()["conversation"]["id"])
+    assert follow_up.status_code == 200
     assert chart_flow.extractor.call_count == 2
     assert chart_flow.generator.call_count == 2
     assert all(value not in first.text + caplog.text for value in PRIVATE.split())
+    assert all(value.encode() not in db_path.read_bytes() for value in PRIVATE.split())
 
 
-def test_valid_extraction_remains_cached_when_later_generation_fails(web, chart_flow, caplog):
+def test_valid_extraction_is_kept_when_later_generation_fails(web, store, chart_flow, caplog):
     generate = chart_flow.generator.side_effect
 
     def fail_once(prompt, config):
@@ -492,9 +599,9 @@ def test_valid_extraction_remains_cached_when_later_generation_fails(web, chart_
         return generate(prompt, config)
 
     chart_flow.generator.side_effect = fail_once
-    c = client(web, chart_flow.factory)
+    c = client(web, store, chart_flow.factory)
     failed = ask(c, image=IMAGE)
-    assert failed.status_code == 500
+    assert failed.status_code == 500 and "hd_owner=" in failed.headers["set-cookie"]
     assert ask(c, "Explain my Profile", IMAGE).status_code == 200
     chart_flow.extractor.assert_called_once()
     assert chart_flow.generator.call_count == 2
@@ -502,25 +609,25 @@ def test_valid_extraction_remains_cached_when_later_generation_fails(web, chart_
 
 
 @pytest.mark.parametrize("query", ["", "Give me a complete reading of my chart."])
-def test_cached_chart_does_not_bypass_query_or_scope_guards(web, chart_flow, query, monkeypatch):
-    c = client(web, chart_flow.factory)
-    ask(c, image=IMAGE)
+def test_saved_chart_does_not_bypass_query_or_scope_guards(web, store, chart_flow, query, monkeypatch):
+    c = client(web, store, chart_flow.factory)
+    conversation = ask(c, image=IMAGE).json()["conversation"]["id"]
     forbidden = Mock(side_effect=AssertionError("input guards must run first"))
     monkeypatch.setattr("human_design.reading.pipeline.build_chart_context", forbidden)
-    response = ask(c, query, IMAGE)
+    response = ask(c, query, conversation=conversation)
     forbidden.assert_not_called()
     chart_flow.extractor.assert_called_once()
     chart_flow.generator.assert_called_once()
     chart_flow.dense.retrieve.assert_called_once()
     chart_flow.sparse.retrieve.assert_called_once()
     if query:
-        assert response.json()["answer"]["status"] == "needs_focus"
+        assert response.json()["message"]["answer"]["status"] == "needs_focus"
     else:
         assert response.status_code == 400
 
 
-def test_removing_upload_returns_to_knowledge_mode_without_cached_chart_facts(web, chart_flow):
-    c = client(web, chart_flow.factory)
+def test_a_new_chat_without_an_image_asks_without_chart_facts(web, store, chart_flow):
+    c = client(web, store, chart_flow.factory)
     ask(c, image=IMAGE)
     assert ask(c, "What is Sacral Authority?").status_code == 200
     chart_flow.extractor.assert_called_once()
@@ -528,19 +635,12 @@ def test_removing_upload_returns_to_knowledge_mode_without_cached_chart_facts(we
     assert chart_flow.generator.call_args.args[0].chart_facts == ()
 
 
-def test_chart_sessions_expire_when_idle_and_stay_within_limits(web):
-    now = [0.0]
-    store = web.ChartSessions(idle_seconds=60, max_sessions=2, max_charts=2, clock=lambda: now[0])
-    chart = object()
-    first, created = store.resolve(None)
-    assert created and re.fullmatch(r"[A-Za-z0-9_-]{43}", first)
-    for digest in ("a", "b", "c"):
-        store.put(first, digest, chart)
-    assert store.get(first, "a") is None and store.get(first, "c") is chart  # oldest chart evicted
-    assert store.resolve(first) == (first, False)
-    second, _ = store.resolve(None)
-    third, _ = store.resolve(None)
-    assert store.resolve(first)[1] is True  # least recently used session evicted
-    now[0] = 61.0
-    assert store.resolve(third)[1] is True  # idle session expired
-    assert store.get(second, "a") is None
+def test_deleting_a_conversation_also_deletes_its_saved_chart(web, store, chart_flow, db_path):
+    c = client(web, store, chart_flow.factory)
+    conversation = ask(c, image=IMAGE).json()["conversation"]["id"]
+    assert c.delete(f"/api/conversations/{conversation}").status_code == 204
+    with sqlite3.connect(db_path) as db:
+        assert db.execute("SELECT COUNT(*) FROM charts").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0
+    assert ask(c, image=IMAGE).status_code == 200
+    assert chart_flow.extractor.call_count == 2

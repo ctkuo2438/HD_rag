@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from numbers import Real
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from human_design.vision.constants import PLANETARY_FIELDS
 
@@ -354,6 +354,62 @@ class BodyGraphExtractionResult:
             raise TypeError("validation_result must be ValidationResult")
 
 
+def bodygraph_result_from_dict(data: Mapping[str, object]) -> BodyGraphExtractionResult:
+    """Rebuild a result from ``dataclasses.asdict`` output, such as a stored JSON copy.
+
+    Every model validates its own fields, so malformed data raises instead of
+    producing a partial chart; ``is_valid`` is recomputed from the warnings.
+    """
+    raw = _mapping(data["raw_vision"], "raw_vision")
+    derived = _mapping(data["derived_chart_data"], "derived_chart_data")
+    validation = _mapping(data["validation_result"], "validation_result")
+
+    def column(values: object, name: str) -> dict[str, Activation | None]:
+        activations = _mapping(values, name)
+        return {
+            planet: None if value is None else Activation(**_mapping(value, f"{name}.{planet}"))
+            for planet, value in activations.items()
+        }
+
+    raw_vision = RawVisionExtraction(
+        personality=PersonalityActivationColumn(**column(raw["personality"], "personality")),
+        design=DesignActivationColumn(**column(raw["design"], "design")),
+        visually_defined_centers=_sequence(raw["visually_defined_centers"], "visually_defined_centers"),
+        visually_active_gates=_sequence(raw["visually_active_gates"], "visually_active_gates"),
+        visible_colored_channels=_sequence(raw["visible_colored_channels"], "visible_colored_channels"),
+        uncertain_items=tuple(
+            UncertainItem(**_mapping(item, "uncertain_items[]"))
+            for item in _sequence(raw["uncertain_items"], "uncertain_items")
+        ),
+    )
+    derived_chart_data = DerivedChartData(
+        basic_info=DerivedBasicInfo(**_mapping(derived["basic_info"], "basic_info")),
+        active_gates=_sequence(derived["active_gates"], "active_gates"),
+        active_channels=_sequence(derived["active_channels"], "active_channels"),
+        defined_centers=_sequence(derived["defined_centers"], "defined_centers"),
+    )
+    validation_result = ValidationResult(
+        warnings=tuple(
+            ValidationWarning(**_mapping(warning, "warnings[]"))
+            for warning in _sequence(validation["warnings"], "warnings")
+        )
+    )
+    return BodyGraphExtractionResult(raw_vision, derived_chart_data, validation_result)
+
+
+# Any: these values go straight into model constructors, which validate every field.
+def _mapping(value: object, field_name: str) -> dict[str, Any]:
+    if not isinstance(value, Mapping) or not all(isinstance(key, str) for key in value):
+        raise TypeError(f"{field_name} must be an object")
+    return dict(value)
+
+
+def _sequence(value: object, field_name: str) -> tuple[Any, ...]:
+    if not isinstance(value, (list, tuple)):
+        raise TypeError(f"{field_name} must be a list")
+    return tuple(value)
+
+
 def _validate_integer(value: object, field_name: str) -> None:
     if isinstance(value, bool) or not isinstance(value, int):
         raise TypeError(f"{field_name} must be an integer")
@@ -471,5 +527,6 @@ __all__ = [
     "ValidationSeverity",
     "ValidationSource",
     "ValidationWarning",
+    "bodygraph_result_from_dict",
     "warning_defaults",
 ]

@@ -1,6 +1,6 @@
 # Human Design RAG
 
-Ask focused Human Design questions through a local web app or CLI. Answers include book citations and can use relevant facts from an uploaded BodyGraph image.
+Ask focused Human Design questions in a local chat app or through the CLI. Answers include book citations and can use relevant facts from an uploaded BodyGraph image.
 
 Ask about one topic: Authority, Profile, Gate, Channel, Center, Type, Strategy, or Definition. Full-chart readings remain deferred to Phase 3.1. Human Design is presented as reflective/experimental information, not scientifically validated medical guidance.
 
@@ -136,7 +136,9 @@ Start the web app and open http://127.0.0.1:8501; stop it with Ctrl+C:
 uv run python scripts/web_app.py
 ```
 
-By default it listens only on 127.0.0.1, port 8501; `--host` and `--port` change these (see `main()` in [scripts/web_app.py](scripts/web_app.py)).
+Ask in the box at the bottom and keep asking in the same conversation; attach your chart image with **+**. Past conversations are listed on the left.
+
+By default it listens only on 127.0.0.1, port 8501, and saves conversations to `storage/web_app.sqlite3`; `--host`, `--port` and `--db` change these (see `main()` in [scripts/web_app.py](scripts/web_app.py)).
 
 For a knowledge-only question through the CLI:
 
@@ -162,7 +164,7 @@ Arguments are defined in `_build_parser()` in [scripts/ask_human_design.py](scri
 | `--json` | Print one structured public answer instead of human-readable output. |
 | `-h`, `--help` | Show supported arguments without provider calls. |
 
-Each chart-image CLI command performs a new extraction. The web app reuses a validated chart within the same browser session. See the [CLI source map](docs/development.md#cli-source-map) for the other tools.
+Each chart-image CLI command performs a new extraction. The web app reads a chart image once and reuses the saved chart for later questions. See the [CLI source map](docs/development.md#cli-source-map) for the other tools.
 
 ### Optional Cohere reranking
 
@@ -195,13 +197,15 @@ In Docker, one container runs the web app, the Python pipeline, and local Chroma
 
 The chart-image facade reuses Phase 2 extraction, interpretation and validation to produce `BodyGraphExtractionResult`. The chart core receives that typed result, never image paths, bytes, or raw Vision JSON. Only relevant validated chart facts reach generation.
 
-The web app accepts PNG, JPEG, WebP and GIF images up to 20 MB. First extraction may take several minutes. Successful chart validation is cached in server memory for the current browser session; later questions reuse it but still perform retrieval and generation. Closing the browser, two idle hours or restarting the server clears that cache. Temporary image files are deleted after processing, and the image itself is not kept.
+The web app accepts PNG, JPEG, WebP and GIF images up to 20 MB. First extraction may take several minutes. A validated chart becomes the conversation's chart: later questions there use it without the image, and the same image in a new conversation reuses its saved chart instead of another Vision call. Each question still selects facts, retrieves and generates a fresh answer; earlier answers are shown but not sent to the model. Temporary image files are deleted after processing, and the image itself is never stored.
 
 Full-reading requests ask for one topic (`needs_focus`). Invalid charts stop before retrieval (`invalid_chart`); missing reference evidence stops before generation (`insufficient_evidence`). Structured chart facts alone do not trigger generation.
 
 ## Costs and privacy
 
 Each user supplies and pays for their own API keys. OpenAI receives query text for embeddings, uploaded images for Vision, and selected passages/chart facts with the question for generation. Building a new index also sends PDF text for embeddings. Optional Cohere receives the semantic query and candidate passages. Uploaded images may contain personal information.
+
+The web app keeps conversations, their answers and validated charts (Gates, Channels, Centers and derived facts, with the image's file name) in a local SQLite file, by default `storage/web_app.sqlite3`, readable only by your user account. History belongs to the browser that created it through an HttpOnly cookie, so another browser on the same server sees none of it. Deleting a conversation removes its answers and any chart no other conversation uses; deleting the file removes all history. Keep the file private and out of Git; `storage/` is already ignored.
 
 Generation uses one structured OpenAI Responses request with `store=False` and no tools. Private chart metadata and structured local filesystem provenance stay out of prompts/public citations. User and passage text remain escaped, untrusted data. The native web app binds to localhost; Docker publishes its web port only on localhost. The page loads nothing from other origins.
 

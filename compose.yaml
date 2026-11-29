@@ -27,3 +27,9 @@ services:
       HD_VISION_MODEL: ${HD_VISION_MODEL:-gpt-5.5}
       HD_VISION_REASONING_EFFORT: ${HD_VISION_REASONING_EFFORT:-high}
       HD_VISION_REAL_API: ${HD_VISION_REAL_API:-1}
+    volumes:
+      # Conversations and parsed charts survive restarts; `docker compose down -v` deletes them.
+      - history:/app/state
+
+volumes:
+  history:

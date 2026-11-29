@@ -52,6 +52,7 @@ from human_design.rag.reranker import NoOpReranker
 from human_design.rag.retriever import load_dense_retriever
 from human_design.reading import ChartQuestionRequest, KnowledgeQuestionRequest, ReadingPipeline
 from human_design.reading.generator import generate_answer
+from human_design.reading.conversations import ConversationStore
 from human_design.reading.models import AnswerResult, PromptContext
 from human_design.reading.pipeline import ReadingPipelineError
 from human_design.vision.constants import PLANETARY_FIELDS, UNRESOLVED_BASIC_INFO_VALUES
@@ -392,15 +393,23 @@ def run_web_checks(config: AppConfig) -> list[Check]:
         extractions.append(image_path.suffix)
         return chart
 
-    client = TestClient(_web_app_module().create_app(lambda: offline_pipeline(config, recorder, extractor=extract)))
+    with tempfile.TemporaryDirectory(prefix="hd-smoke-history-") as history:
+        store = ConversationStore(Path(history) / "web_app.sqlite3")
+        app = _web_app_module().create_app(store, lambda: offline_pipeline(config, recorder, extractor=extract))
+        return _web_checks(TestClient(app), extractions)
 
-    def ask(question: str, image: tuple[str, bytes, str] | None = None) -> tuple[int, dict[str, Any]]:
-        response = client.post("/api/answer", data={"question": question}, files={"image": image} if image else None)
+
+def _web_checks(client: Any, extractions: list[str]) -> list[Check]:
+    def ask(
+        question: str, image: tuple[str, bytes, str] | None = None, conversation: str | None = None
+    ) -> tuple[int, dict[str, Any]]:
+        data = {"question": question} | ({"conversation_id": conversation} if conversation else {})
+        response = client.post("/api/answer", data=data, files={"image": image} if image else None)
         return response.status_code, response.json()
 
     checks: list[Check] = []
     status, body = ask(_GROUPED)
-    listed = [citation["id"] for citation in body.get("answer", {}).get("citations", [])]
+    listed = [citation["id"] for citation in body.get("message", {}).get("answer", {}).get("citations", [])]
     checks.append(
         Check(
             "F2",
@@ -416,19 +425,32 @@ def run_web_checks(config: AppConfig) -> list[Check]:
         Check(
             "F4",
             "Web app returns unsafe_markdown and no answer",
-            status == 500 and rejected and "answer" not in body,
+            status == 500 and rejected and "message" not in body,
             f"http={status} unsafe_markdown={rejected}",
         )
     )
 
     image = ("chart.png", _CHART_IMAGE.read_bytes(), "image/png")
-    (first, _), (second, _) = ask(_DECISION, image), ask(_PROFILE, image)
+    first, body = ask(_DECISION, image)
+    conversation = body.get("conversation", {}).get("id")
+    second, _ = ask(_PROFILE, conversation=conversation)
     checks.append(
         Check(
             "F10",
-            "Second question on the same chart skips extraction",
+            "Next question in the conversation skips extraction",
             first == second == 200 and len(extractions) == 1,
             f"http={first},{second} extractions={len(extractions)}",
+        )
+    )
+
+    listed = [entry["id"] for entry in client.get("/api/conversations").json()["conversations"]]
+    opened = client.get(f"/api/conversations/{conversation}").json().get("messages", [])
+    checks.append(
+        Check(
+            "F15",
+            "History lists conversations and reopens their answers",
+            len(listed) == 2 and listed[0] == conversation and [m["question"] for m in opened] == [_DECISION, _PROFILE],
+            f"conversations={len(listed)} reopened_messages={len(opened)}",
         )
     )
     return checks
@@ -559,17 +581,17 @@ class _Chrome:
                 {"type": kind, "key": "Backspace", "code": "Backspace", "windowsVirtualKeyCode": 8},
             )
         self._send("Input.insertText", {"text": question})
-        self.evaluate("document.getElementById('submit').click()")
+        self.evaluate("document.getElementById('send').click()")
         finished = self.wait_for(done)
         time.sleep(1.5)  # leave time for any rendered image to be fetched
         return finished
 
     def text(self) -> str:
-        return str(self.evaluate("document.getElementById('result').innerText"))
+        return str(self.evaluate("document.getElementById('messages').innerText"))
 
     def citations(self) -> list[str]:
         return list(
-            self.evaluate("[...document.querySelectorAll('#result .source-list .cite')].map(e => e.textContent)")
+            self.evaluate("[...document.querySelectorAll('#messages .source-list .cite')].map(e => e.textContent)")
         )
 
     def emulate(self, *, dark: bool = False, mobile: bool = False) -> None:
@@ -667,9 +689,7 @@ def run_browser_checks(work_dir: Path) -> list[Check]:
             browser.open(url)
             browser.emulate()  # light theme regardless of the system setting
             browser.screenshot(screenshots / "home.png")
-            answered = browser.ask(
-                _GROUPED, f"document.querySelector('#result .asked')?.textContent === {json.dumps(_GROUPED)}"
-            )
+            answered = browser.ask(_GROUPED, "!!document.querySelector('#messages .message-assistant .prose')")
             listed = browser.citations()
             browser.screenshot(screenshots / "answer.png")
             browser.emulate(dark=True)
@@ -686,7 +706,7 @@ def run_browser_checks(work_dir: Path) -> list[Check]:
                 )
             )
 
-            shown = browser.ask(_EXFILTRATION, "!!document.querySelector('#result [role=alert]')")
+            shown = browser.ask(_EXFILTRATION, "!!document.querySelector('#messages [role=alert]')")
             error_shown = shown and "unsafe_markdown" in browser.text()
             browser.screenshot(screenshots / "unsafe_markdown.png")
             # The leak server records requests (proved directly), yet the page cannot reach
@@ -706,6 +726,31 @@ def run_browser_checks(work_dir: Path) -> list[Check]:
                     f"error_shown={error_shown} csp_blocked={blocked} answer_fetches={len(fetched)}",
                 )
             )
+
+            # A fresh load lists the saved conversation; opening it restores the answer.
+            # The failed question above was never saved.
+            browser.open(url)
+            listed = browser.wait_for("document.querySelectorAll('#history-list li').length === 1", 10)
+            browser.evaluate("document.querySelector('#history-list .history-open').click()")
+            restored = browser.wait_for(
+                "document.querySelectorAll('#messages .message-user').length === 1 && "
+                "!!document.querySelector('#messages .message-assistant .prose')",
+                10,
+            )
+            reopened = browser.citations()
+            browser.screenshot(screenshots / "reopened.png")
+            browser.emulate(mobile=True)
+            browser.evaluate("document.getElementById('menu').click()")
+            browser.screenshot(screenshots / "sidebar_mobile.png")
+            browser.emulate()
+            checks.append(
+                Check(
+                    "F15",
+                    "Browser reopens the saved conversation after a reload",
+                    listed and restored and reopened == ["S1", "S2"],
+                    f"listed={listed} restored={restored} sources={reopened}",
+                )
+            )
         finally:
             browser.close()
     return checks
@@ -716,7 +761,8 @@ def _serve_app(work_dir: Path, leak_url: str, port: int) -> None:
     config = _offline_config(work_dir)
     chart = _chart()
     app = _web_app_module().create_app(
-        lambda: offline_pipeline(config, _Recorder(), leak_url=leak_url, extractor=lambda _path: chart)
+        ConversationStore(work_dir / "web_app.sqlite3"),
+        lambda: offline_pipeline(config, _Recorder(), leak_url=leak_url, extractor=lambda _path: chart),
     )
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning", access_log=False)
 

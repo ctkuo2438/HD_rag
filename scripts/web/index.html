@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
   <meta name="color-scheme" content="light dark">
   <title>Human Design Q&amp;A</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
@@ -10,80 +10,99 @@
   <script src="/static/app.js" defer></script>
 </head>
 <body>
-  <div class="page">
-    <header class="masthead">
-      <span class="brand-mark" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
-          <path d="M12 2.8 20 7.4v9.2l-8 4.6-8-4.6V7.4z"/>
-          <path d="M12 7.5 15.9 12 12 16.5 8.1 12z"/>
-        </svg>
-      </span>
-      <div>
-        <h1>Human Design Q&amp;A</h1>
-        <p class="tagline">Answers from the reference books, with a source for every key point.</p>
+  <div class="app" id="app">
+    <aside class="sidebar" id="sidebar" aria-label="Conversations">
+      <div class="sidebar-head">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round">
+            <path d="M12 2.8 20 7.4v9.2l-8 4.6-8-4.6V7.4z"/>
+            <path d="M12 7.5 15.9 12 12 16.5 8.1 12z"/>
+          </svg>
+        </span>
+        <span class="brand-name">Human Design Q&amp;A</span>
       </div>
-    </header>
+      <button type="button" class="new-chat" id="new-chat">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <path d="M12 5v14M5 12h14"/>
+        </svg>
+        New chat
+      </button>
+      <p class="history-label">Recent</p>
+      <nav class="history">
+        <ul id="history-list"></ul>
+        <p class="history-empty" id="history-empty">Your conversations will appear here.</p>
+      </nav>
+      <p class="sidebar-foot">Saved on this computer. Chart images are never stored.</p>
+    </aside>
+    <div class="scrim" id="scrim" hidden></div>
 
-    <main>
-      <noscript><p class="card alert">This page needs JavaScript.</p></noscript>
+    <main class="main is-empty" id="main">
+      <header class="topbar">
+        <button type="button" class="icon-button menu" id="menu" aria-label="Show conversations" aria-controls="sidebar" aria-expanded="false">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 7h16M4 12h16M4 17h16"/>
+          </svg>
+        </button>
+        <h1 class="topbar-title" id="topbar-title">New chat</h1>
+        <span class="chart-badge" id="chart-badge" hidden>
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 2.8 20 7.4v9.2l-8 4.6-8-4.6V7.4z"/>
+          </svg>
+          <span id="chart-badge-name"></span>
+        </span>
+      </header>
 
-      <form id="ask" class="card ask" novalidate>
-        <div class="field">
-          <label for="question" class="field-label">Your question</label>
-          <div class="textarea-wrap">
-            <textarea id="question" name="question" rows="4" maxlength="2000" required
-              placeholder="For example: How should I make decisions?" aria-describedby="question-hint"></textarea>
-            <span id="question-count" class="counter">0 / 2000</span>
-          </div>
-          <p id="question-hint" class="hint">Ask about one topic at a time: Authority, Profile, a Gate, a Channel, a Center, Type, Strategy or Definition.</p>
-          <div class="chips" role="group" aria-label="Example questions">
-            <button type="button" class="chip" data-example="How should I make decisions?">How should I make decisions?</button>
-            <button type="button" class="chip" data-example="What is Sacral Authority?">What is Sacral Authority?</button>
-            <button type="button" class="chip" data-example="What is the Strategy of a Projector?">What is the Strategy of a Projector?</button>
-            <button type="button" class="chip" data-example="Explain my Profile">Explain my Profile</button>
-          </div>
-        </div>
+      <div class="thread" id="thread">
+        <section class="welcome" id="welcome">
+          <h2>What would you like to explore?</h2>
+          <p>Ask about Human Design, or attach your chart with <span class="kbd">+</span> for answers about you.</p>
+        </section>
+        <ol class="messages" id="messages" role="log" aria-live="polite" aria-label="Conversation"></ol>
+      </div>
 
-        <div class="field">
-          <span class="field-label" id="image-label">Human Design chart <span class="optional">Optional</span></span>
-          <label class="dropzone" id="dropzone" for="image">
-            <input id="image" name="image" type="file" class="visually-hidden" aria-labelledby="image-label"
-              aria-describedby="image-hint" accept=".png,.jpg,.jpeg,.webp,.gif,image/png,image/jpeg,image/webp,image/gif">
-            <svg class="dropzone-icon" viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor"
-              stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="3" y="3" width="18" height="18" rx="4"/>
-              <circle cx="9" cy="9" r="1.8"/>
-              <path d="m21 15-4.2-4.2a1.6 1.6 0 0 0-2.3 0L6 19"/>
-            </svg>
-            <span class="dropzone-text"><strong>Choose an image</strong> or drag it here</span>
-            <span class="hint" id="image-hint">PNG, JPEG, WebP or GIF, up to 20 MB. With a chart, the answer is about your chart.</span>
-          </label>
-          <div class="file-preview" id="file-preview" hidden>
-            <img id="file-thumb" alt="Selected Human Design chart">
-            <div class="file-meta">
-              <span class="file-name" id="file-name"></span>
-              <span class="hint" id="file-size"></span>
+      <div class="dock">
+        <form class="composer" id="composer" novalidate>
+          <div class="attachment" id="attachment" hidden>
+            <img id="attachment-thumb" alt="">
+            <div class="attachment-meta">
+              <span class="attachment-name" id="attachment-name"></span>
+              <span class="attachment-size" id="attachment-size"></span>
             </div>
-            <button type="button" class="ghost" id="file-remove">Remove</button>
+            <button type="button" class="icon-button small" id="attachment-remove" aria-label="Remove image">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <path d="M6 6l12 12M18 6 6 18"/>
+              </svg>
+            </button>
           </div>
+          <div class="composer-row">
+            <label class="icon-button attach" for="image" title="Attach your chart image (PNG, JPEG, WebP or GIF, up to 20 MB)">
+              <input id="image" name="image" type="file" class="visually-hidden" aria-label="Attach your chart image"
+                accept=".png,.jpg,.jpeg,.webp,.gif,image/png,image/jpeg,image/webp,image/gif">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <path d="M12 5v14M5 12h14"/>
+              </svg>
+            </label>
+            <textarea id="question" name="question" rows="1" maxlength="2000" aria-label="Your question"
+              placeholder="Ask about Human Design"></textarea>
+            <button type="submit" class="send" id="send" aria-label="Send" disabled>
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/>
+              </svg>
+            </button>
+          </div>
+          <span class="counter" id="question-count" hidden></span>
+        </form>
+        <div class="suggestions" id="suggestions" role="group" aria-label="Example questions">
+          <button type="button" class="suggestion" data-example="How should I make decisions?">How should I make decisions?</button>
+          <button type="button" class="suggestion" data-example="How many channels do I have?">How many channels do I have?</button>
+          <button type="button" class="suggestion" data-example="Explain my Profile">Explain my Profile</button>
+          <button type="button" class="suggestion" data-example="What is Sacral Authority?">What is Sacral Authority?</button>
         </div>
-
-        <div class="actions">
-          <p class="notice">
-            Asking calls OpenAI, and Cohere if your local settings enable it, which incurs API costs. Your question, the reference passages and the chart facts it needs are sent to these providers. A chart image is sent to OpenAI the first time it is read; later questions about the same image in this browser session reuse the validated chart.
-          </p>
-          <button type="submit" class="primary" id="submit">
-            <span class="spinner" aria-hidden="true"></span>
-            <span class="submit-label">Ask</span>
-          </button>
-        </div>
-        <p class="status" id="status" role="status"></p>
-      </form>
-
-      <section id="result" class="result" aria-live="polite" tabindex="-1"></section>
+        <p class="dock-note">Questions call OpenAI and incur API costs; a chart image is sent to OpenAI once, the first time it is read. Human Design is for reflection, not medical, legal or financial advice.</p>
+        <p class="visually-hidden" id="status" role="status"></p>
+      </div>
     </main>
-
-    <footer class="footer">Human Design information is for reflection and experimentation. It does not replace medical, legal or financial advice.</footer>
   </div>
+  <noscript><p class="noscript">This page needs JavaScript.</p></noscript>
 </body>
 </html>

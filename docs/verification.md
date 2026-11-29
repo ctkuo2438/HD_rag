@@ -15,7 +15,7 @@ uv run python scripts/smoke_offline.py --browser  # also drive headless Chrome
 
 The default test run already includes the pipeline and web app checks through `tests/test_smoke_offline.py`. The web app checks call the real FastAPI routes in process.
 
-The browser checks are opt-in, because they need Chrome or Chromium on macOS or Linux; set `HD_SMOKE_CHROME` to use another executable. They run the real app in a local uvicorn server and drive it with headless Chrome. They also count requests to a local server that stands in for an attacker: the server is shown to record requests, and the page's Content-Security-Policy must stop the browser from reaching it. Screenshots of the light, dark and phone layouts are saved under `<work-dir>/screenshots`; the work directory is printed and kept. Run the browser checks after changing the page, answer rendering or Markdown validation.
+The browser checks are opt-in, because they need Chrome or Chromium on macOS or Linux; set `HD_SMOKE_CHROME` to use another executable. They run the real app in a local uvicorn server and drive it with headless Chrome. They also count requests to a local server that stands in for an attacker: the server is shown to record requests, and the page's Content-Security-Policy must stop the browser from reaching it. After a reload, the saved conversation must reopen from the sidebar. Screenshots of the light, dark and phone layouts, the reopened conversation and the phone sidebar are saved under `<work-dir>/screenshots`; the work directory is printed and kept. Run the browser checks after changing the page, answer rendering or Markdown validation.
 
 ## Feature map
 
@@ -30,11 +30,12 @@ The browser checks are opt-in, because they need Chrome or Chromium on macOS or 
 | F7 | Chart question | Upload a chart image and ask | The answer uses only the chart facts selected for the question | smoke: pipeline; `test_query_builder.py`, `test_reading_pipeline.py` |
 | F8 | Underivable Authority | Ask about a chart whose Authority the rules cannot derive | No `Needs Review` fact in prompts or retrieval queries | smoke: pipeline; `test_chart_context.py` |
 | F9 | Invalid chart | Upload a chart that fails validation | `invalid_chart` before retrieval or generation | smoke: pipeline; `test_reading_pipeline.py` |
-| F10 | Same chart, next question | Ask again without changing the image | The validated chart is reused without a new extraction | smoke: web; `test_web_app.py` |
+| F10 | Same chart, next question | Ask again in the same conversation | The saved chart is reused without the image or a new extraction | smoke: web; `test_web_app.py` |
 | F11 | Insufficient evidence | Retrieval returns no final sources | `insufficient_evidence` without generation | `test_reading_pipeline.py` |
 | F12 | Hybrid index build and reload | Run `scripts/build_hybrid_index.py`, then ask | Matching Chroma and BM25 identity; queries never rebuild | `test_hybrid_index.py`, `test_bm25.py`; the smoke check also builds and reloads a real index |
 | F13 | Chart extraction CLI | Run `scripts/extract_bodygraph.py` | Parsed, derived and validated chart JSON | `test_extract_bodygraph.py`; the [mock-response smoke command](development.md#tests-and-diagnostics) |
 | F14 | Real providers | Enable paid opt-ins with real keys | Real embeddings, answers, Vision and optional Cohere work | Manual only, after explicit authorization |
+| F15 | Conversation history | Reload the page or pick a conversation in the sidebar | Saved questions and answers reappear; other browsers see none of them; deleting removes the answers and charts no other conversation uses | smoke: web, browser; `test_web_app.py`, `test_conversations.py` |
 
 ## Not covered offline
 

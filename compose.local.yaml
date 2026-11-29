@@ -35,3 +35,8 @@ services:
         target: /app/storage/hybrid_v1
         bind:
           create_host_path: false
+      # Conversations and parsed charts survive restarts; `docker compose down -v` deletes them.
+      - history:/app/state
+
+volumes:
+  history:

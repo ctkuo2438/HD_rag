@@ -32,8 +32,8 @@ This launcher opts into paid OpenAI calls when you submit a question. Opening th
 page makes no paid calls. Your keys stay in your local setup and are used to call
 the providers directly; there is no project-hosted server. Keep `.env` private.
 OpenAI receives your question, selected passages/chart facts, and any uploaded
-image. The first image extraction can take several minutes; subsequent questions
-reuse the validated chart within the same browser session.
+image. The first image extraction can take several minutes; later questions in the
+same conversation, and the same image in a new conversation, reuse the saved chart.
 
 Cohere reranking is optional and disabled by default. To enable it, set these in
 `.env` (its dependency and model default are already provided):
@@ -54,8 +54,10 @@ Process-environment values override `.env`. After changing settings, run
 docker compose down
 ```
 
-The knowledge index remains in the downloaded image. No local `storage/` folder
-or volume is required. Answers are reflective information, not medical, legal,
+The knowledge index remains in the downloaded image. Conversations and parsed
+charts are kept in the Compose volume `history`, so they survive restarts; chart
+images are never stored. To delete all saved conversations, run
+`docker compose down -v`. Answers are reflective information, not medical, legal,
 or financial advice. Full-chart readings are not supported.
 
 ## Maintainer build and release

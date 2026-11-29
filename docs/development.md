@@ -87,9 +87,9 @@ Returned source IDs and chart-fact paths must belong to the supplied context. Ev
 
 Errors use safe project-owned messages. Never log prompts, full passages, keys, image/base64 content, birth data or private provider payloads. Keep secrets, PDFs, private charts, generated indexes and predictions out of Git. Human Design is framed as reflective information without diagnosis or deterministic guarantees. `REFUSED` is reserved; there is no automatic refusal classifier.
 
-### Web app session reuse
+### Web app conversations
 
-[scripts/web_app.py](../scripts/web_app.py) fingerprints uploaded image content and keeps validated typed charts in server memory, keyed by an HttpOnly session cookie that only the server issues. Sessions expire after two idle hours, and the number of sessions and charts per session is capped. Invalid/failed extractions are not cached; valid extraction survives a later answer failure. Questions about a cached chart call the typed chart core and skip Vision, while each question still selects facts, retrieves and generates a fresh answer. Sessions are independent and cached chart data is not written to disk. Each chart-image CLI invocation performs a new extraction. Both interfaces preserve the same validation, scope, citation and provider gates.
+[scripts/web_app.py](../scripts/web_app.py) is a chat over the same pipeline. [reading/conversations.py](../src/human_design/reading/conversations.py) stores conversations, their public answers and validated charts in SQLite (schema version 1; the file is created with mode 0600). Every row belongs to an owner ID that only the store issues and the browser holds as an HttpOnly, SameSite=Strict cookie; an unknown ID is never adopted. Charts are saved per owner by the SHA-256 digest of the image, as the validated `BodyGraphExtractionResult` serialized with `dataclasses.asdict` and rebuilt by `bodygraph_result_from_dict`; images are never stored. Invalid or failed extractions are not saved; a valid extraction is saved before answering, so it survives a later answer failure. A question in a conversation with a chart calls the typed chart core and skips Vision, while still selecting facts, retrieving and generating a fresh answer. Failed requests are not saved. Deleting a conversation also deletes the owner's charts that no remaining conversation uses. Each chart-image CLI invocation performs a new extraction. Both interfaces preserve the same validation, scope, citation and provider gates.
 
 ## CLI source map
 
@@ -102,7 +102,7 @@ Each CLI script owns its argument parsing. Look for `parser.add_argument(...)` b
 | Chart extraction | [extract_bodygraph.py](../scripts/extract_bodygraph.py) | `_build_parser()` |
 | Chart evaluation | [evaluate_bodygraph_extraction.py](../scripts/evaluate_bodygraph_extraction.py) | `_build_parser()` |
 | Retrieval evaluation | [evaluate_hybrid_retrieval.py](../scripts/evaluate_hybrid_retrieval.py) | `main()` |
-| Web app | [web_app.py](../scripts/web_app.py) | `main()`; `--host`, `--port` |
+| Web app | [web_app.py](../scripts/web_app.py) | `main()`; `--host`, `--port`, `--db` |
 | Offline smoke check | [smoke_offline.py](../scripts/smoke_offline.py) | `main()`; `--browser`, `--work-dir` |
 
 `uv run --extra rerank` is parsed by uv and selects the optional dependency in [pyproject.toml](../pyproject.toml); it does not enable Cohere calls.
@@ -115,7 +115,7 @@ Use the [explicit offline verification command](../README.md#default-verificatio
 
 - Index build/reload: `test_ingestion.py`, `test_chunking.py`, `test_embeddings.py`, `test_hybrid_index.py`, `test_bm25.py`, `test_retriever.py`.
 - Charts: `test_bodygraph_parser.py`, `test_bodygraph_interpreter.py`, `test_bodygraph_validation.py`, `test_bodygraph_evaluation.py`, `test_extract_bodygraph.py`.
-- Answers/interfaces: `test_reading_pipeline.py`, `test_generation.py`, `test_ask_human_design.py`, `test_web_app.py`.
+- Answers/interfaces: `test_reading_pipeline.py`, `test_generation.py`, `test_ask_human_design.py`, `test_web_app.py`, `test_conversations.py`.
 - End to end: `test_smoke_offline.py` runs the [offline smoke check](verification.md) over a synthetic index and the real app.
 
 For an extraction smoke test, use the same offline environment and replace `uv run pytest` with:

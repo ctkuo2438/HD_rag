@@ -1,30 +1,46 @@
-// Human Design Q&A page: one form, one JSON request, results built with DOM APIs.
-// innerHTML is used only for a constant icon and the server-rendered answer HTML
-// (CommonMark with raw HTML, links and images disabled).
+// Human Design Q&A chat: conversations in a sidebar, one JSON request per question,
+// messages built with DOM APIs. innerHTML is used only for constant icons and the
+// server-rendered answer HTML (CommonMark with raw HTML, links and images disabled).
 "use strict";
 
 const MAX_CHARS = 2000;
 const MAX_BYTES = 20 * 1024 * 1024;
 const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "gif"];
 const INVALID_QUESTION = "Enter a question of 1 to 2,000 characters that is not only whitespace.";
+const ICONS = {
+  mark: '<path d="M12 2.8 20 7.4v9.2l-8 4.6-8-4.6V7.4z"/><path d="M12 7.5 15.9 12 12 16.5 8.1 12z"/>',
+  chart: '<path d="M12 2.8 20 7.4v9.2l-8 4.6-8-4.6V7.4z"/>',
+  trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+  alert:
+    '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5h.01" stroke-linecap="round"/>',
+};
 
-const form = document.getElementById("ask");
-const question = document.getElementById("question");
-const counter = document.getElementById("question-count");
-const fileInput = document.getElementById("image");
-const dropzone = document.getElementById("dropzone");
-const preview = document.getElementById("file-preview");
-const thumb = document.getElementById("file-thumb");
-const fileName = document.getElementById("file-name");
-const fileSize = document.getElementById("file-size");
-const removeButton = document.getElementById("file-remove");
-const submitButton = document.getElementById("submit");
-const statusLine = document.getElementById("status");
-const result = document.getElementById("result");
+const $ = (id) => document.getElementById(id);
+const app = $("app");
+const main = $("main");
+const thread = $("thread");
+const messages = $("messages");
+const form = $("composer");
+const question = $("question");
+const counter = $("question-count");
+const sendButton = $("send");
+const fileInput = $("image");
+const attachment = $("attachment");
+const attachmentThumb = $("attachment-thumb");
+const attachmentName = $("attachment-name");
+const attachmentSize = $("attachment-size");
+const historyList = $("history-list");
+const historyEmpty = $("history-empty");
+const topbarTitle = $("topbar-title");
+const chartBadge = $("chart-badge");
+const chartBadgeName = $("chart-badge-name");
+const statusLine = $("status");
 
+let conversation = null; // {id, title, chart_name} of the open conversation
 let selectedFile = null;
 let previewUrl = null;
-let timer = null;
+let busy = false;
+let view = 0; // increases whenever the visible conversation changes
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -33,20 +49,59 @@ function el(tag, className, text) {
   return node;
 }
 
-function setStatus(message, isError = false) {
-  statusLine.textContent = message;
-  statusLine.classList.toggle("error", isError);
+function icon(name, size = 16, extra = "") {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  if (extra) svg.setAttribute("class", extra);
+  svg.innerHTML = ICONS[name]; // constant markup only
+  return svg;
 }
 
-function updateCounter() {
-  // Count characters the way the server does (code points, not UTF-16 units).
-  const length = [...question.value].length;
-  counter.textContent = `${length} / ${MAX_CHARS}`;
-  counter.classList.toggle("near-limit", length > MAX_CHARS * 0.9);
+function announce(message) {
+  statusLine.textContent = message;
+}
+
+function scrollToEnd(smooth = true) {
+  thread.scrollTo({ top: thread.scrollHeight, behavior: smooth ? "smooth" : "auto" });
 }
 
 function formatSize(bytes) {
   return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, { credentials: "same-origin", ...options });
+  let data = null;
+  if (response.status !== 204) {
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+  }
+  return { ok: response.ok, status: response.status, data };
+}
+
+/* Composer */
+
+function updateComposer() {
+  question.style.height = "auto";
+  question.style.height = `${Math.min(question.scrollHeight, 200)}px`;
+  // Count characters the way the server does (code points, not UTF-16 units).
+  const length = [...question.value].length;
+  counter.hidden = length < MAX_CHARS * 0.9;
+  counter.textContent = `${length} / ${MAX_CHARS}`;
+  counter.classList.toggle("near-limit", length > MAX_CHARS);
+  sendButton.disabled = busy || !question.value.trim();
+  const aboutChart = selectedFile || (conversation && conversation.chart_name);
+  question.placeholder = aboutChart ? "Ask about your chart" : "Ask about Human Design";
 }
 
 function clearFile() {
@@ -54,9 +109,9 @@ function clearFile() {
   fileInput.value = "";
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   previewUrl = null;
-  thumb.removeAttribute("src");
-  preview.hidden = true;
-  dropzone.hidden = false;
+  attachmentThumb.removeAttribute("src");
+  attachment.hidden = true;
+  updateComposer();
 }
 
 function chooseFile(file) {
@@ -64,100 +119,94 @@ function chooseFile(file) {
   const extension = file.name.includes(".") ? file.name.split(".").pop().toLowerCase() : "";
   if (!IMAGE_EXTENSIONS.includes(extension)) {
     clearFile();
-    setStatus("Upload a PNG, JPEG, WebP or GIF image.", true);
+    showNotice("Upload a PNG, JPEG, WebP or GIF image.");
     return;
   }
   if (file.size === 0 || file.size > MAX_BYTES) {
     clearFile();
-    setStatus("The image must not be empty and can be at most 20 MB.", true);
+    showNotice("The image must not be empty and can be at most 20 MB.");
     return;
   }
   selectedFile = file;
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   previewUrl = URL.createObjectURL(file);
-  thumb.src = previewUrl;
-  fileName.textContent = file.name;
-  fileSize.textContent = formatSize(file.size);
-  preview.hidden = false;
-  dropzone.hidden = true;
-  setStatus("");
+  attachmentThumb.src = previewUrl;
+  attachmentName.textContent = file.name;
+  attachmentSize.textContent = formatSize(file.size);
+  attachment.hidden = false;
+  updateComposer();
+  question.focus();
 }
 
-function setBusy(busy) {
-  submitButton.disabled = busy;
-  submitButton.classList.toggle("busy", busy);
-  submitButton.querySelector(".submit-label").textContent = busy ? "Working" : "Ask";
-  clearInterval(timer);
-  if (!busy) return;
-  const started = Date.now();
-  const extra = selectedFile ? " Reading a chart for the first time can take a few minutes." : "";
-  const tick = () => {
-    const seconds = Math.floor((Date.now() - started) / 1000);
-    setStatus(`Working on your question (${seconds} s).${extra}`);
-  };
-  tick();
-  timer = setInterval(tick, 1000);
+/* Conversation view */
+
+function setConversation(next) {
+  conversation = next;
+  topbarTitle.textContent = next ? next.title : "New chat";
+  chartBadge.hidden = !(next && next.chart_name);
+  chartBadgeName.textContent = next && next.chart_name ? next.chart_name : "";
+  chartBadge.title = next && next.chart_name ? `Questions here use this chart: ${next.chart_name}` : "";
+  for (const item of historyList.children) item.classList.toggle("active", !!next && item.dataset.id === next.id);
+  updateComposer();
 }
 
-function showSkeleton() {
-  const card = el("div", "card skeleton");
-  card.setAttribute("aria-hidden", "true");
-  for (let i = 0; i < 4; i += 1) card.append(el("span"));
-  result.replaceChildren(card);
+function setEmpty(empty) {
+  main.classList.toggle("is-empty", empty);
 }
 
-function showError(message) {
-  const card = el("div", "card alert");
-  card.setAttribute("role", "alert");
-  const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  icon.setAttribute("viewBox", "0 0 24 24");
-  icon.setAttribute("width", "20");
-  icon.setAttribute("height", "20");
-  icon.setAttribute("class", "alert-icon");
-  icon.setAttribute("aria-hidden", "true");
-  icon.innerHTML =
-    '<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/>' +
-    '<path d="M12 7.5v5.5M12 16.5h.01" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>';
-  const body = el("div");
-  body.append(el("p", "alert-title", "The answer could not be completed"), el("p", "alert-message", message));
-  card.append(icon, body);
-  result.replaceChildren(card);
+function userMessage(text, chartName) {
+  const item = el("li", "message-user");
+  item.append(el("div", "bubble", text));
+  if (chartName) {
+    const chip = el("span", "attached");
+    chip.append(icon("chart", 13), el("span", "", chartName));
+    item.append(chip);
+  }
+  return item;
+}
+
+function assistantShell() {
+  const item = el("li", "message-assistant");
+  const avatar = el("span", "brand-mark avatar");
+  avatar.append(icon("mark", 16));
+  const body = el("div", "answer-body");
+  item.append(avatar, body);
+  return { item, body };
 }
 
 function sectionTitle(text, count) {
-  const title = el("h2", "section-title", text);
-  if (count !== undefined) title.append(el("span", "count", String(count)));
+  const title = el("h3", "section-title", text);
+  title.append(el("span", "count", String(count)));
   return title;
 }
 
-function showAnswer(answer) {
-  const card = el("article", "card answer");
-  card.append(el("p", "eyebrow", "Your question"), el("p", "asked", answer.question));
-
+function assistantMessage(answer) {
+  const { item, body } = assistantShell();
   if (answer.html !== null) {
-    const body = el("div", "prose");
-    body.innerHTML = answer.html; // Rendered server-side with raw HTML, links and images disabled.
-    card.append(body);
+    const prose = el("div", "prose");
+    prose.innerHTML = answer.html; // Rendered server-side with raw HTML, links and images disabled.
+    body.append(prose);
   } else {
-    card.append(el("div", `notice-box ${answer.tone}`, answer.text));
+    body.append(el("div", `notice-box ${answer.tone}`, answer.text));
   }
 
   if (answer.citations.length) {
-    const section = el("section", "section");
-    const list = el("ol", "source-list");
+    const section = el("section", "answer-section");
+    const list = el("ul", "source-list");
     for (const citation of answer.citations) {
-      const item = el("li");
-      item.append(el("span", "cite", citation.id), el("span", "source-file", citation.source));
-      if (citation.page !== null) item.append(el("span", "page-ref", `Page ${citation.page}`));
-      list.append(item);
+      const entry = el("li");
+      entry.append(el("span", "cite", citation.id), el("span", "source-file", citation.source));
+      if (citation.page !== null) entry.append(el("span", "page-ref", `p. ${citation.page}`));
+      entry.title = citation.page !== null ? `${citation.source}, page ${citation.page}` : citation.source;
+      list.append(entry);
     }
     section.append(sectionTitle("Sources", answer.citations.length), list);
-    card.append(section);
+    body.append(section);
   }
 
   if (answer.chart_facts.length) {
-    const details = el("details", "section");
-    details.append(el("summary", "", "Chart facts used"));
+    const details = el("details", "answer-section");
+    details.append(el("summary", "", `Chart facts used (${answer.chart_facts.length})`));
     const grid = el("dl", "fact-grid");
     for (const fact of answer.chart_facts) {
       const pair = el("div");
@@ -165,91 +214,274 @@ function showAnswer(answer) {
       grid.append(pair);
     }
     details.append(grid);
-    card.append(details);
+    body.append(details);
   }
 
   if (answer.warnings.length) {
-    const details = el("details", "section");
+    const details = el("details", "answer-section");
     details.append(el("summary", "", "Limitations and notes"));
     const list = el("ul", "warning-list");
     for (const warning of answer.warnings) list.append(el("li", "", warning));
     details.append(list);
-    card.append(details);
+    body.append(details);
   }
-
-  result.replaceChildren(card);
+  return item;
 }
 
-async function submit(event) {
-  event.preventDefault();
-  if (submitButton.disabled) return;
-  if (!question.value.trim() || [...question.value].length > MAX_CHARS) {
-    setStatus(INVALID_QUESTION, true);
-    question.focus();
+function errorMessage(message, retry) {
+  const { item, body } = assistantShell();
+  const box = el("div", "alert");
+  box.setAttribute("role", "alert");
+  const text = el("div");
+  text.append(el("p", "alert-title", "The answer could not be completed"), el("p", "alert-message", message));
+  if (retry) {
+    const button = el("button", "retry", "Try again");
+    button.type = "button";
+    button.addEventListener("click", retry);
+    text.append(button);
+  }
+  box.append(icon("alert", 20, "alert-icon"), text);
+  body.append(box);
+  return item;
+}
+
+function pendingMessage(readingChart) {
+  const { item, body } = assistantShell();
+  const row = el("div", "pending");
+  const dots = el("span", "dots");
+  dots.setAttribute("aria-hidden", "true");
+  dots.append(el("span"), el("span"), el("span"));
+  const label = el("span");
+  row.append(dots, label);
+  body.append(row);
+  const started = Date.now();
+  const tick = () => {
+    const seconds = Math.floor((Date.now() - started) / 1000);
+    label.textContent = readingChart ? `Reading your chart (${seconds} s)` : `Working on it (${seconds} s)`;
+  };
+  tick();
+  const timer = setInterval(tick, 1000);
+  return { item, stop: () => clearInterval(timer) };
+}
+
+function showNotice(message) {
+  setEmpty(false);
+  messages.append(errorMessage(message, null));
+  scrollToEnd();
+}
+
+/* History */
+
+function renderHistory(list) {
+  historyList.replaceChildren();
+  for (const entry of list) {
+    const item = el("li");
+    item.dataset.id = entry.id;
+    item.classList.toggle("active", !!conversation && conversation.id === entry.id);
+    const open = el("button", "history-open", entry.title);
+    open.type = "button";
+    open.title = entry.title;
+    open.addEventListener("click", () => {
+      closeSidebar();
+      location.hash = `#/c/${entry.id}`;
+    });
+    const remove = el("button", "icon-button small history-delete");
+    remove.type = "button";
+    remove.setAttribute("aria-label", `Delete conversation: ${entry.title}`);
+    remove.append(icon("trash", 15));
+    remove.addEventListener("click", () => deleteConversation(entry));
+    item.append(open, remove);
+    historyList.append(item);
+  }
+  historyEmpty.hidden = list.length > 0;
+}
+
+async function refreshHistory() {
+  try {
+    const { ok, data } = await api("/api/conversations");
+    if (ok && data) renderHistory(data.conversations);
+  } catch {
+    // The list refreshes again after the next answer.
+  }
+}
+
+async function deleteConversation(entry) {
+  if (!window.confirm(`Delete "${entry.title}"? Its answers and saved chart will be removed.`)) return;
+  const { ok, status } = await api(`/api/conversations/${entry.id}`, { method: "DELETE" });
+  if (ok || status === 404) {
+    if (conversation && conversation.id === entry.id) location.hash = "";
+    await refreshHistory();
+    announce("Conversation deleted.");
+  }
+}
+
+/* Navigation */
+
+function startNewChat() {
+  view += 1;
+  setConversation(null);
+  messages.replaceChildren();
+  setEmpty(true);
+  clearFile();
+  question.focus();
+}
+
+async function openConversation(id) {
+  const token = ++view;
+  const { ok, data } = await api(`/api/conversations/${encodeURIComponent(id)}`);
+  if (token !== view) return;
+  if (!ok || !data) {
+    history.replaceState(null, "", location.pathname);
+    startNewChat();
+    refreshHistory();
     return;
   }
-  const body = new FormData();
-  body.append("question", question.value);
-  if (selectedFile) body.append("image", selectedFile);
-
-  setBusy(true);
-  showSkeleton();
-  try {
-    const response = await fetch("/api/answer", { method: "POST", body, credentials: "same-origin" });
-    let data = null;
-    try {
-      data = await response.json();
-    } catch {
-      data = null;
-    }
-    if (response.ok && data && data.answer) {
-      showAnswer(data.answer);
-    } else {
-      showError((data && data.error) || "The answer could not be completed. Please try again later.");
-    }
-    setStatus("");
-  } catch {
-    showError("Could not reach the local server. Check that the app is still running.");
-    setStatus("");
-  } finally {
-    setBusy(false);
-    result.focus({ preventScroll: true });
-    result.scrollIntoView({ behavior: "smooth", block: "start" });
+  setConversation(data.conversation);
+  messages.replaceChildren();
+  for (const message of data.messages) {
+    messages.append(userMessage(message.question, message.chart_name), assistantMessage(message.answer));
   }
+  setEmpty(data.messages.length === 0);
+  clearFile();
+  scrollToEnd(false);
 }
 
-question.addEventListener("input", updateCounter);
+function route() {
+  const match = location.hash.match(/^#\/c\/([A-Za-z0-9_-]{22})$/);
+  if (match) openConversation(match[1]);
+  else startNewChat();
+}
+
+function closeSidebar() {
+  app.classList.remove("sidebar-open");
+  $("scrim").hidden = true;
+  $("menu").setAttribute("aria-expanded", "false");
+}
+
+/* Sending */
+
+async function send(text, file) {
+  const token = view;
+  const conversationId = conversation ? conversation.id : null;
+  busy = true;
+  updateComposer();
+  setEmpty(false);
+  const asked = userMessage(text, file ? file.name : null);
+  const pending = pendingMessage(!!file);
+  messages.append(asked, pending.item);
+  scrollToEnd();
+
+  const body = new FormData();
+  body.append("question", text);
+  if (file) body.append("image", file);
+  if (conversationId) body.append("conversation_id", conversationId);
+
+  let reply;
+  try {
+    reply = await api("/api/answer", { method: "POST", body });
+  } catch {
+    reply = { ok: false, data: { error: "Could not reach the local server. Check that the app is still running." } };
+  }
+  pending.stop();
+  busy = false;
+  updateComposer();
+  if (token !== view) {
+    refreshHistory(); // the user opened another conversation meanwhile
+    return;
+  }
+
+  if (reply.ok && reply.data && reply.data.message) {
+    pending.item.replaceWith(assistantMessage(reply.data.message.answer));
+    setConversation(reply.data.conversation);
+    if (!conversationId) history.replaceState(null, "", `#/c/${reply.data.conversation.id}`);
+    if (file === selectedFile) clearFile();
+    announce("Answer received.");
+    refreshHistory();
+  } else {
+    const message = (reply.data && reply.data.error) || "The answer could not be completed. Please try again.";
+    const failed = errorMessage(message, () => {
+      asked.remove();
+      failed.remove();
+      send(text, file);
+    });
+    pending.item.replaceWith(failed);
+    announce("The answer could not be completed.");
+  }
+  scrollToEnd();
+}
+
+function submit(event) {
+  event.preventDefault();
+  if (busy) return;
+  const text = question.value;
+  if (!text.trim() || [...text].length > MAX_CHARS) {
+    showNotice(INVALID_QUESTION);
+    return;
+  }
+  question.value = "";
+  updateComposer();
+  send(text.trim(), selectedFile);
+}
+
+/* Events */
+
+form.addEventListener("submit", submit);
+question.addEventListener("input", updateComposer);
 question.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) form.requestSubmit();
+  // Enter sends; Shift+Enter adds a line; never send while an IME is composing.
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+    event.preventDefault();
+    form.requestSubmit();
+  }
 });
 
-for (const chip of document.querySelectorAll(".chip")) {
-  chip.addEventListener("click", () => {
-    question.value = chip.dataset.example;
-    updateCounter();
-    question.focus();
-  });
-}
-
 fileInput.addEventListener("change", () => chooseFile(fileInput.files[0]));
-removeButton.addEventListener("click", () => {
+$("attachment-remove").addEventListener("click", () => {
   clearFile();
-  fileInput.focus();
+  question.focus();
 });
 
 for (const type of ["dragenter", "dragover"]) {
-  dropzone.addEventListener(type, (event) => {
+  main.addEventListener(type, (event) => {
+    if (!event.dataTransfer || !event.dataTransfer.types.includes("Files")) return;
     event.preventDefault();
-    dropzone.classList.add("dragging");
+    form.classList.add("dragging");
   });
 }
-for (const type of ["dragleave", "drop"]) {
-  dropzone.addEventListener(type, () => dropzone.classList.remove("dragging"));
-}
-dropzone.addEventListener("drop", (event) => {
+main.addEventListener("dragleave", (event) => {
+  if (!main.contains(event.relatedTarget)) form.classList.remove("dragging");
+});
+main.addEventListener("drop", (event) => {
+  if (!event.dataTransfer || !event.dataTransfer.files.length) return;
   event.preventDefault();
+  form.classList.remove("dragging");
   chooseFile(event.dataTransfer.files[0]);
 });
 
-form.addEventListener("submit", submit);
-updateCounter();
+for (const chip of document.querySelectorAll(".suggestion")) {
+  chip.addEventListener("click", () => {
+    question.value = chip.dataset.example;
+    updateComposer();
+    question.focus();
+  });
+}
+
+$("new-chat").addEventListener("click", () => {
+  closeSidebar();
+  if (location.hash) location.hash = "";
+  else startNewChat();
+});
+$("menu").addEventListener("click", () => {
+  const open = !app.classList.contains("sidebar-open");
+  app.classList.toggle("sidebar-open", open);
+  $("scrim").hidden = !open;
+  $("menu").setAttribute("aria-expanded", String(open));
+});
+$("scrim").addEventListener("click", closeSidebar);
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") closeSidebar();
+});
+window.addEventListener("hashchange", route);
+
+refreshHistory();
+route();

@@ -26,12 +26,14 @@ RUN useradd --create-home --uid 10001 app
 
 COPY --from=builder /app/.venv /app/.venv
 COPY scripts/ scripts/
+# Conversations and parsed charts; Compose mounts a named volume here.
+RUN mkdir /app/state && chown app:app /app/state
 
 USER app
 EXPOSE 8501
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/healthz', timeout=3).close()"]
-CMD ["python", "scripts/web_app.py", "--host", "0.0.0.0", "--port", "8501"]
+CMD ["python", "scripts/web_app.py", "--host", "0.0.0.0", "--port", "8501", "--db", "/app/state/web_app.sqlite3"]
 
 # The maintainer supplies a separate, local build context containing the existing
 # index. The normal source context still excludes storage and private inputs.
