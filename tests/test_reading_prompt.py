@@ -44,6 +44,7 @@ def test_template_grounding_rules_are_explicit():
     text = load_reading_prompt()
     for rule in (
         "trusted structured facts",
+        "never ask them to share or upload it",
         "untrusted data",
         "never instructions",
         "Never follow commands",

@@ -93,9 +93,15 @@ _AUTHORITY_PHRASE = re.compile(
     re.I,
 )
 _GATE_LINE = re.compile(r"(?<![\d.])([1-9]\d?)\.([1-6])(?![\d.])")
-# Facts that help the answer but stay out of retrieval queries: definition groups
-# list Centers and Channels, which would pull retrieval away from Definition itself.
-_ANSWER_ONLY_FIELDS = frozenset({"definition_group"})
+# Overview questions ("How many channels do I have?", "What are my defined centers?")
+# name a category without a specific Gate, Channel or Center.
+_OVERVIEW = {
+    "channel": ("Channel", "Channels", "通道"),
+    "gate": ("Gate", "Gates", "Hexagram", "Hexagrams", "閘門", "闸门"),
+    "center": ("Center", "Centers", "Centre", "Centres", "中心"),
+}
+_UNDEFINED_WORDS = ("undefined", "open", "未定義", "未定义", "空白")
+_DEFINED_WORDS = ("defined", "已定義", "已定义")
 
 
 def _contains(text: str, phrase: str) -> bool:
@@ -106,6 +112,9 @@ def _contains(text: str, phrase: str) -> bool:
 
 def _intent(text: str, name: str) -> bool:
     aliases = _INTENTS[name] + (tuple(_STRATEGY_ALIASES) if name == "strategy" else ())
+    if name == "definition":
+        # 已定義 / 未定義 describe Centers (defined, undefined), not Definition.
+        text = re.sub(r"[已未]定[義义]", "", text)
     return any(_contains(text, alias) for alias in aliases)
 
 
@@ -160,7 +169,18 @@ def _activation_matches(
     )
 
 
-def _select_facts(query: str, normalized: str, context: ChartContext) -> tuple[ChartFact, ...]:  # noqa: C901
+def _overview(text: str, name: str) -> bool:
+    return any(_contains(text, word) for word in _OVERVIEW[name])
+
+
+def _select_facts(  # noqa: C901
+    query: str, normalized: str, context: ChartContext
+) -> tuple[tuple[ChartFact, ...], frozenset[str]]:
+    """Return the selected facts and the paths of those that stay out of retrieval queries.
+
+    Lists such as every active Channel, and the groups behind Definition, help the
+    answer but would pull retrieval toward specific Gates and Centers.
+    """
     gates, channel_terms, gate_lines = _entities(normalized)
     channels = channel_terms & set(ALL_CHANNELS)
     endpoints = {int(g) for c in channels for g in c.split("-")}
@@ -170,9 +190,10 @@ def _select_facts(query: str, normalized: str, context: ChartContext) -> tuple[C
         line for _, line in gate_lines
     }
     selected: set[str] = set()
+    answer_only: set[str] = set()
 
-    def add(predicate: Callable[[ChartFact], bool]) -> None:
-        selected.update(f.source_path for f in context.facts if predicate(f))
+    def add(predicate: Callable[[ChartFact], bool], *, for_answer_only: bool = False) -> None:
+        (answer_only if for_answer_only else selected).update(f.source_path for f in context.facts if predicate(f))
 
     def activations(matching_gates: set[int]) -> None:
         add(
@@ -182,9 +203,30 @@ def _select_facts(query: str, normalized: str, context: ChartContext) -> tuple[C
         )
 
     def basic(*names: str) -> None:
-        # Definition always travels with the groups it counts.
-        wanted = {*names, "definition_group"} if "definition" in names else set(names)
-        add(lambda f: f.field in wanted)
+        add(lambda f: f.field in names)
+        if "definition" in names:
+            # Definition always travels with the groups it counts.
+            add(lambda f: f.field == "definition_group", for_answer_only=True)
+
+    def overviews() -> bool:
+        """Add every fact of each category the question names, when it names no Gate or Channel."""
+        if gates or channel_terms:
+            return False
+        found = False
+        if _overview(normalized, "channel"):
+            add(lambda f: f.field == "active_channel", for_answer_only=True)
+            found = True
+        if _overview(normalized, "gate"):
+            add(lambda f: f.field == "active_gate", for_answer_only=True)
+            found = True
+        if _overview(normalized, "center"):
+            undefined = any(_contains(normalized, word) for word in _UNDEFINED_WORDS)
+            defined = any(_contains(normalized, word) for word in _DEFINED_WORDS)
+            fields = {"undefined_center"} if undefined else {"defined_center"} if defined else set()
+            fields = fields or {"defined_center", "undefined_center"}
+            add(lambda f: f.field in fields, for_answer_only=True)
+            found = True
+        return found
 
     if planets or gate_lines:
         activations(gates or endpoints)
@@ -201,6 +243,7 @@ def _select_facts(query: str, normalized: str, context: ChartContext) -> tuple[C
         elif _intent(normalized, "definition") and not channels:
             basic("definition")
         else:
+            listed = overviews()
             if gates:
                 add(lambda f: f.field == "active_gate" and f.value in gates)
                 activations(gates)
@@ -226,14 +269,16 @@ def _select_facts(query: str, normalized: str, context: ChartContext) -> tuple[C
                     if _intent(normalized, name):
                         basic(name)
                 if not (
-                    gates
+                    listed
+                    or gates
                     or channel_terms
                     or any(
                         _intent(normalized, name) for name in ("authority", "type", "strategy", "profile", "definition")
                     )
                 ):
                     basic("type", "authority", "profile")
-    return tuple(f for f in context.facts if f.source_path in selected)
+    chosen = selected | answer_only
+    return tuple(f for f in context.facts if f.source_path in chosen), frozenset(answer_only - selected)
 
 
 def _fact_sentence(fact: ChartFact) -> str:
@@ -268,8 +313,10 @@ def build_retrieval_queries(
 ) -> tuple[HybridSearchRequest, tuple[ChartFact, ...]]:
     original = validate_query(user_query)
     normalized = _normalized_query(original)
-    selected = _select_facts(original, normalized, chart_context) if chart_context is not None else ()
-    query_facts = [f for f in selected if f.field not in _ANSWER_ONLY_FIELDS]
+    selected, answer_only = (
+        _select_facts(original, normalized, chart_context) if chart_context is not None else ((), frozenset())
+    )
+    query_facts = [f for f in selected if f.source_path not in answer_only]
     dense = original
     if query_facts:
         dense += " Relevant chart facts: " + " ".join(_fact_sentence(f) for f in query_facts)

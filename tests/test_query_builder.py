@@ -276,6 +276,7 @@ def test_specific_gate_line_pairs_do_not_form_cross_product(context):
         ),
         ("Gate 42的第6爻", {gate(42), "raw_vision.design.earth"}),
         ("What is Self-Projected Authority?", basic("authority")),
+        ("我的薦骨中心是已定義的嗎？", {"derived_chart_data.defined_centers[center=Sacral]"}),
         (
             "How does my Definition involve the G Center?",
             DEFINITION | {"derived_chart_data.defined_centers[center=G]"},
@@ -285,6 +286,27 @@ def test_specific_gate_line_pairs_do_not_form_cross_product(context):
 def test_additional_explicit_entity_combinations(context, query, expected):
     _, selected = build_retrieval_queries(query, context)
     assert {f.source_path for f in selected} == expected
+
+
+@pytest.mark.parametrize(
+    "query,fields",
+    [
+        ("How many channels do I have?", {"active_channel"}),
+        ("How many channels I have base on my chart?", {"active_channel"}),
+        ("Which Channel is active in my chart?", {"active_channel"}),
+        ("我有哪些通道？", {"active_channel"}),
+        ("Which gates are active?", {"active_gate"}),
+        ("What are my defined centers?", {"defined_center"}),
+        ("Which of my centers are open?", {"undefined_center"}),
+        ("我的未定義中心有哪些？", {"undefined_center"}),
+        ("What are my centers?", {"defined_center", "undefined_center"}),
+    ],
+)
+def test_overview_questions_list_the_whole_category_for_the_answer_only(context, query, fields):
+    request, selected = build_retrieval_queries(query, context)
+    assert selected == tuple(f for f in context.facts if f.field in fields)
+    # The list would pull retrieval toward specific Gates and Centers.
+    assert request.dense_query == query
 
 
 @pytest.mark.parametrize(
