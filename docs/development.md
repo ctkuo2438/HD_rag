@@ -124,6 +124,8 @@ Use the [explicit offline verification command](../README.md#default-verificatio
 - Answers/interfaces: `test_reading_pipeline.py`, `test_generation.py`, `test_ask_human_design.py`, `test_web_app.py`, `test_conversations.py`, `test_conversation_memory.py`.
 - End to end: `test_smoke_offline.py` runs the [offline smoke check](verification.md) over a synthetic index and the real app.
 
+Tests that need a chart build it from one sanitized response with the helpers in [tests/chart_fixtures.py](../tests/chart_fixtures.py), such as `payload_with_gates(24, 61)`; [tests/conftest.py](../tests/conftest.py) provides the `chart` and `invalid_chart` fixtures.
+
 For an extraction smoke test, use the same offline environment and replace `uv run pytest` with:
 
 ```sh

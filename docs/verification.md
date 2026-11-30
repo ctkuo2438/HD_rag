@@ -24,7 +24,7 @@ The browser checks are opt-in, because they need Chrome or Chromium on macOS or 
 | F1 | Knowledge question | Ask without uploading a chart | An answer with bracket citations; sources list file and page | smoke: pipeline; `test_reading_pipeline.py` |
 | F2 | Grouped citations | The model writes `[S1, S2]` | Every grouped ID is validated and listed under Sources | smoke: pipeline, web, browser; `test_generation.py` |
 | F3 | Short pages as sources | A heading-only or page-number page reaches the final sources | A normal answer, not a `private_output` failure | smoke: pipeline; `test_generation.py` |
-| F4 | Links and images in answers | The model returns a Markdown link, image or URL | Rejected as `unsafe_markdown`; the browser fetches nothing | smoke: pipeline, web, browser; `test_generation.py`, `test_phase3_models.py`, `test_web_app.py` |
+| F4 | Links and images in answers | The model returns a Markdown link, image or URL | Rejected as `unsafe_markdown`; the browser fetches nothing | smoke: pipeline, web, browser; `test_generation.py`, `test_reading_models.py`, `test_web_app.py` |
 | F5 | Unknown citations | The model cites an ID it was not given | Rejected as `unknown_citation` | smoke: pipeline; `test_generation.py` |
 | F6 | Full-reading requests | Ask for a complete chart reading | `needs_focus` before any provider | smoke: pipeline; `test_reading_pipeline.py`, `test_web_app.py` |
 | F7 | Chart question | Upload a chart image and ask | The answer uses only the chart facts selected for the question | smoke: pipeline; `test_query_builder.py`, `test_reading_pipeline.py` |

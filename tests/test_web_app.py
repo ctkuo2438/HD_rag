@@ -1,7 +1,6 @@
 """Offline contracts for the FastAPI chat app, using its real routes, a temporary history and injected pipelines."""
 
 import importlib.util
-import json
 import re
 import sqlite3
 import sys
@@ -11,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from chart_fixtures import chart_from_payload, payload_with_gates
 from fastapi.testclient import TestClient
 
 from human_design.rag.config import load_config
@@ -30,11 +30,6 @@ from human_design.reading.models import (
 from human_design.reading.pipeline import ReadingPipeline, ReadingPipelineError
 from human_design.reading.prompt import build_source_citations
 from human_design.reading.query_builder import InvalidQuestionError
-from human_design.vision.constants import PLANETARY_FIELDS
-from human_design.vision.interpreter import interpret_bodygraph
-from human_design.vision.models import BodyGraphExtractionResult, ParseResult
-from human_design.vision.parser import parse_bodygraph_raw_extraction_json
-from human_design.vision.validation import validate_bodygraph_extraction
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/web_app.py"
@@ -486,16 +481,7 @@ def test_renderer_shows_links_and_images_as_text(web):
 
 
 @pytest.fixture
-def chart_flow():
-    raw = (ROOT / "tests/fixtures/bodygraph/test1_raw_response.json").read_text()
-    parsed = parse_bodygraph_raw_extraction_json(raw)
-    derived = interpret_bodygraph(parsed.raw_vision)
-    chart = BodyGraphExtractionResult(
-        parsed.raw_vision,
-        derived.derived_chart_data,
-        validate_bodygraph_extraction(parse_result=parsed, interpretation_result=derived),
-    )
-    assert chart.validation_result.is_valid
+def chart_flow(chart):
     extractor = Mock(return_value=chart)
 
     def retriever(backend):
@@ -605,17 +591,9 @@ def test_saved_charts_are_not_shared_between_browsers(web, store, chart_flow):
 
 
 @pytest.mark.parametrize("failure", ["invalid-chart", "extraction-error"])
-def test_failed_or_invalid_extractions_are_not_saved(web, store, chart_flow, failure, caplog, db_path):
-    raw = replace(chart_flow.chart.raw_vision, personality=replace(chart_flow.chart.raw_vision.personality, sun=None))
-    derived = interpret_bodygraph(raw)
-    invalid = BodyGraphExtractionResult(
-        raw,
-        derived.derived_chart_data,
-        validate_bodygraph_extraction(parse_result=ParseResult(raw), interpretation_result=derived),
-    )
-    assert not invalid.validation_result.is_valid
+def test_failed_or_invalid_extractions_are_not_saved(web, store, chart_flow, invalid_chart, failure, caplog, db_path):
     chart_flow.extractor.side_effect = [
-        invalid if failure == "invalid-chart" else RuntimeError(PRIVATE),
+        invalid_chart if failure == "invalid-chart" else RuntimeError(PRIVATE),
         chart_flow.chart,
     ]
     c = client(web, store, chart_flow.factory)
@@ -731,26 +709,9 @@ def test_a_conversation_without_a_chart_has_no_summary(web, store, fake):
     assert reopened["chart"] is None and reopened["chart_error"] is None
 
 
-def test_the_summary_leaves_out_values_the_rules_could_not_derive(web, chart_flow):
-    raw = (ROOT / "tests/fixtures/bodygraph/test1_raw_response.json").read_text()
-    payload = json.loads(raw)
+def test_the_summary_leaves_out_values_the_rules_could_not_derive(web):
     # Gates 24 and 61 define only Head and Ajna: a Projector whose Authority the rules cannot derive.
-    for column in ("personality", "design"):
-        for index, planet in enumerate(PLANETARY_FIELDS):
-            payload[column][planet] = f"{(24, 61)[index % 2]}.{index % 6 + 1}"
-    payload.update(
-        visually_defined_centers=["Head", "Ajna"],
-        visually_active_gates=[24, 61],
-        visible_colored_channels=["24-61"],
-        uncertain_items=[],
-    )
-    parsed = parse_bodygraph_raw_extraction_json(json.dumps(payload))
-    derived = interpret_bodygraph(parsed.raw_vision)
-    chart = BodyGraphExtractionResult(
-        parsed.raw_vision,
-        derived.derived_chart_data,
-        validate_bodygraph_extraction(parse_result=parsed, interpretation_result=derived),
-    )
+    chart = chart_from_payload(payload_with_gates(24, 61))
     assert chart.validation_result.is_valid and chart.derived_chart_data.basic_info.authority == "Needs Review"
     summary = web.chart_summary("chart.png", chart)
     assert "Authority" not in [fact["label"] for fact in summary["basics"]]

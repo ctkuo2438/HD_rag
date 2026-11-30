@@ -1,18 +1,13 @@
 """Deterministic intent selection from Task 35 facts; no retrieval execution."""
 
-import json
-from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from chart_fixtures import chart_from_payload, chart_payload
 
 from human_design.reading.chart_context import build_chart_context
 from human_design.reading.models import ChartContext
 from human_design.reading.query_builder import build_retrieval_queries
-from human_design.vision.interpreter import interpret_bodygraph
-from human_design.vision.models import BodyGraphExtractionResult
-from human_design.vision.parser import parse_bodygraph_raw_extraction_json
-from human_design.vision.validation import validate_bodygraph_extraction
 
 
 def basic(*names):
@@ -35,14 +30,12 @@ DEFINITION = basic("definition") | {"derived_chart_data.defined_centers[definiti
 
 @pytest.fixture
 def context():
-    payload = json.loads((Path(__file__).parent / "fixtures/bodygraph/test1_raw_response.json").read_text())
+    payload = chart_payload()
     payload["personality"]["earth"] = "42.4"
     payload["design"]["sun"] = "53.6"
-    parsed = parse_bodygraph_raw_extraction_json(json.dumps(payload))
-    interpreted = interpret_bodygraph(parsed.raw_vision)
-    validation = validate_bodygraph_extraction(parse_result=parsed, interpretation_result=interpreted)
-    assert validation.is_valid
-    return build_chart_context(BodyGraphExtractionResult(parsed.raw_vision, interpreted.derived_chart_data, validation))
+    chart = chart_from_payload(payload)
+    assert chart.validation_result.is_valid
+    return build_chart_context(chart)
 
 
 @pytest.mark.parametrize(

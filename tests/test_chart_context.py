@@ -2,40 +2,27 @@
 
 import json
 from dataclasses import asdict, replace
-from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from chart_fixtures import chart_from_payload, chart_payload, payload_with_gates
 
 from human_design.reading.chart_context import InvalidChartError, build_chart_context
 from human_design.reading.query_builder import build_retrieval_queries
 from human_design.vision.constants import ALL_CHANNELS, CANONICAL_CENTERS, PLANETARY_FIELDS
-from human_design.vision.interpreter import interpret_bodygraph
-from human_design.vision.models import BodyGraphExtractionResult, UncertainItem, ValidationResult
-from human_design.vision.parser import parse_bodygraph_raw_extraction_json
-from human_design.vision.validation import validate_bodygraph_extraction
-
-
-def result_from_payload(payload):
-    parsed = parse_bodygraph_raw_extraction_json(json.dumps(payload))
-    interpreted = interpret_bodygraph(parsed.raw_vision)
-    return BodyGraphExtractionResult(
-        parsed.raw_vision,
-        interpreted.derived_chart_data,
-        validate_bodygraph_extraction(parse_result=parsed, interpretation_result=interpreted),
-    )
+from human_design.vision.models import UncertainItem, ValidationResult
 
 
 @pytest.fixture
 def payload():
-    return json.loads((Path(__file__).parent / "fixtures/bodygraph/test1_raw_response.json").read_text())
+    return chart_payload()
 
 
 @pytest.mark.parametrize(
     "field", ["type", "authority", "profile", "strategy", "definition", "not_self_theme", "signature"]
 )
 def test_basic_facts_preserve_exact_scalar_provenance(payload, field):
-    result = result_from_payload(payload)
+    result = chart_from_payload(payload)
     assert result.validation_result.is_valid
     context = build_chart_context(result)
     fact = next(f for f in context.facts if f.field == field)
@@ -44,18 +31,9 @@ def test_basic_facts_preserve_exact_scalar_provenance(payload, field):
     assert build_chart_context(result) == context
 
 
-def test_unresolved_authority_is_not_projected_or_queried_as_a_fact(payload):
+def test_unresolved_authority_is_not_projected_or_queried_as_a_fact():
     # Gates 24 and 61 define only Head and Ajna: a Projector whose Authority the rules cannot derive.
-    for column in ("personality", "design"):
-        for index, planet in enumerate(PLANETARY_FIELDS):
-            payload[column][planet] = f"{(24, 61)[index % 2]}.{index % 6 + 1}"
-    payload.update(
-        visually_defined_centers=["Head", "Ajna"],
-        visually_active_gates=[24, 61],
-        visible_colored_channels=["24-61"],
-        uncertain_items=[],
-    )
-    result = result_from_payload(payload)
+    result = chart_from_payload(payload_with_gates(24, 61))
     assert result.validation_result.is_valid
     assert result.derived_chart_data.basic_info.authority == "Needs Review"
 
@@ -70,19 +48,9 @@ def test_unresolved_authority_is_not_projected_or_queried_as_a_fact(payload):
         assert all(f.field != "authority" for f in selected)
 
 
-def test_definition_groups_name_their_centers_and_channels(payload):
+def test_definition_groups_name_their_centers_and_channels():
     # 3-60 joins Sacral and Root, 10-57 joins G and Spleen: two groups, Split Definition.
-    gates = (3, 60, 10, 57)
-    for column in ("personality", "design"):
-        for index, planet in enumerate(PLANETARY_FIELDS):
-            payload[column][planet] = f"{gates[index % 4]}.{index % 6 + 1}"
-    payload.update(
-        visually_defined_centers=["G", "Sacral", "Spleen", "Root"],
-        visually_active_gates=list(gates),
-        visible_colored_channels=["3-60", "10-57"],
-        uncertain_items=[],
-    )
-    result = result_from_payload(payload)
+    result = chart_from_payload(payload_with_gates(3, 60, 10, 57))
     assert result.validation_result.is_valid
     assert result.derived_chart_data.basic_info.definition == "Split Definition"
 
@@ -94,7 +62,7 @@ def test_definition_groups_name_their_centers_and_channels(payload):
 
 
 def test_individual_facts_follow_canonical_order_even_if_input_lists_do_not(payload):
-    result = result_from_payload(payload)
+    result = chart_from_payload(payload)
     derived = result.derived_chart_data
     result = replace(
         result,
@@ -120,13 +88,13 @@ def test_individual_facts_follow_canonical_order_even_if_input_lists_do_not(payl
         selected = [f for f in facts if f.field == field]
         assert [f.value for f in selected] == expected
         assert [f.source_path for f in selected] == [f"derived_chart_data.{root}[{selector}={v}]" for v in expected]
-    original = build_chart_context(result_from_payload(payload)).facts
+    original = build_chart_context(chart_from_payload(payload)).facts
     groups = [f for f in facts if f.field == "definition_group"]
     assert groups and groups == [f for f in original if f.field == "definition_group"]
 
 
 def test_each_activation_has_column_planet_gate_line_and_exact_path(payload):
-    result = result_from_payload(payload)
+    result = chart_from_payload(payload)
     context = build_chart_context(result)
     for column in ("personality", "design"):
         facts = [f for f in context.facts if f.field == f"{column}_activation"]
@@ -141,7 +109,7 @@ def test_each_activation_has_column_planet_gate_line_and_exact_path(payload):
 
 def test_invalid_chart_blocks_before_downstream_callback(payload):
     payload["personality"]["sun"] = None
-    result = result_from_payload(payload)
+    result = chart_from_payload(payload)
     assert not result.validation_result.is_valid
     retrieve = Mock()
     with pytest.raises(InvalidChartError):
@@ -153,7 +121,7 @@ def test_visual_only_evidence_and_private_warning_payloads_never_become_facts(pa
     payload["visually_defined_centers"] = ["Head", "Solar Plexus"]
     payload["visually_active_gates"] = [64]
     payload["visible_colored_channels"] = ["47-64"]
-    result = result_from_payload(payload)
+    result = chart_from_payload(payload)
     assert result.validation_result.is_valid
     private = "/private/chart.png name birth_date birth_time birth_place provider api_key base64 raw_response"
     result = replace(
@@ -183,7 +151,7 @@ def test_visual_only_evidence_and_private_warning_payloads_never_become_facts(pa
 
 
 def test_adapter_does_not_reparse_or_reinterpret(payload, monkeypatch):
-    result = result_from_payload(payload)
+    result = chart_from_payload(payload)
 
     def forbidden(*args, **kwargs):
         pytest.fail("adapter must only project the typed result")
@@ -194,7 +162,7 @@ def test_adapter_does_not_reparse_or_reinterpret(payload, monkeypatch):
 
 
 def test_null_activations_are_not_projected_when_supplied_valid_result(payload):
-    result = result_from_payload(payload)
+    result = chart_from_payload(payload)
     result = replace(
         result, raw_vision=replace(result.raw_vision, design=replace(result.raw_vision.design, earth=None))
     )

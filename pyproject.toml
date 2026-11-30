@@ -33,9 +33,18 @@ packages = ["src/human_design"]
 
 [dependency-groups]
 dev = [
+    "httpx2>=2.16.2",
     "pyright>=1.1.414",
     "pytest>=9.0.3",
     "ruff>=0.15.16",
+]
+
+[tool.pytest.ini_options]
+# Shared test helpers (tests/chart_fixtures.py) import by module name.
+pythonpath = ["tests"]
+filterwarnings = [
+    # PyMuPDF's SWIG bindings warn about their own types at import; not project code.
+    "ignore:builtin type (SwigPyPacked|SwigPyObject|swigvarlink) has no __module__ attribute:DeprecationWarning",
 ]
 
 [tool.pyright]

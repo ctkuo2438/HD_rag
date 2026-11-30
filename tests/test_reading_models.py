@@ -1,4 +1,4 @@
-"""Offline contracts for focused Phase 3 Q&A models."""
+"""Offline contracts for the focused Q&A reading models."""
 
 import json
 from dataclasses import FrozenInstanceError, asdict, fields, is_dataclass, replace
@@ -170,7 +170,7 @@ def _retrieval(**overrides: object) -> HybridRetrievalResult:
         AnswerResult,
     ],
 )
-def test_phase3_models_are_frozen_and_fully_typed(model: type) -> None:
+def test_reading_models_are_frozen_and_fully_typed(model: type) -> None:
     assert is_dataclass(model)
     assert model.__dataclass_params__.frozen
     assert set(get_type_hints(model)) == {item.name for item in fields(model)}

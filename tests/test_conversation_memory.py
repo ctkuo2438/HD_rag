@@ -18,10 +18,6 @@ from human_design.reading.history import MAX_ANSWER_CHARACTERS, MAX_CHARACTERS, 
 from human_design.reading.models import AnswerResult, AnswerStatus, ConversationTurn
 from human_design.reading.pipeline import ReadingPipeline, ReadingPipelineError
 from human_design.reading.prompt import build_prompt_context, build_source_citations, render_reading_prompt
-from human_design.vision.interpreter import interpret_bodygraph
-from human_design.vision.models import BodyGraphExtractionResult, ParseResult
-from human_design.vision.parser import parse_bodygraph_raw_extraction_json
-from human_design.vision.validation import validate_bodygraph_extraction
 
 PRIVATE = "sk-private-key full-private-provider-text"
 TURNS = (
@@ -51,19 +47,6 @@ class FakeClient:
 
     def close(self):
         pass
-
-
-@pytest.fixture
-def chart():
-    parsed = parse_bodygraph_raw_extraction_json(
-        (Path(__file__).parent / "fixtures/bodygraph/test1_raw_response.json").read_text()
-    )
-    derived = interpret_bodygraph(parsed.raw_vision)
-    return BodyGraphExtractionResult(
-        parsed.raw_vision,
-        derived.derived_chart_data,
-        validate_bodygraph_extraction(parse_result=parsed, interpretation_result=derived),
-    )
 
 
 # Context window
@@ -270,22 +253,14 @@ def test_rewrite_failures_stop_safely_before_retrieval(failure, code):
     assert caught.value.__cause__ is None and queries == [] and prompts == []
 
 
-def test_input_and_chart_guards_run_before_any_rewrite(chart):
+def test_input_and_chart_guards_run_before_any_rewrite(invalid_chart):
     rewriter = Mock(side_effect=AssertionError("guards first"))
     service, _, _ = pipeline(rewriter)
     broad = service.answer_knowledge_question(
         KnowledgeQuestionRequest("Give me a complete reading of my chart.", TURNS)
     )
     assert broad.status is AnswerStatus.NEEDS_FOCUS
-    raw = replace(chart.raw_vision, personality=replace(chart.raw_vision.personality, sun=None))
-    derived = interpret_bodygraph(raw)
-    invalid = BodyGraphExtractionResult(
-        raw,
-        derived.derived_chart_data,
-        validate_bodygraph_extraction(parse_result=ParseResult(raw), interpretation_result=derived),
-    )
-    assert not invalid.validation_result.is_valid
-    result = service.answer_chart_question(ChartQuestionRequest("How many?", invalid, TURNS))
+    result = service.answer_chart_question(ChartQuestionRequest("How many?", invalid_chart, TURNS))
     assert result.status is AnswerStatus.INVALID_CHART
     rewriter.assert_not_called()
 

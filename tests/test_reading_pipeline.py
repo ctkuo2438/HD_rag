@@ -25,22 +25,6 @@ from human_design.reading.models import (
 )
 from human_design.reading.prompt import build_source_citations
 from human_design.reading.query_builder import InvalidQuestionError
-from human_design.vision.interpreter import interpret_bodygraph
-from human_design.vision.models import BodyGraphExtractionResult
-from human_design.vision.parser import parse_bodygraph_raw_extraction_json
-from human_design.vision.validation import validate_bodygraph_extraction
-
-
-@pytest.fixture
-def chart():
-    raw = (Path(__file__).parent / "fixtures/bodygraph/test1_raw_response.json").read_text()
-    parsed = parse_bodygraph_raw_extraction_json(raw)
-    derived = interpret_bodygraph(parsed.raw_vision)
-    return BodyGraphExtractionResult(
-        parsed.raw_vision,
-        derived.derived_chart_data,
-        validate_bodygraph_extraction(parse_result=parsed, interpretation_result=derived),
-    )
 
 
 def settings(**changes):
@@ -174,21 +158,11 @@ def test_invalid_query_precedes_every_dependency(kind, query, chart, monkeypatch
     forbidden.assert_not_called()
 
 
-def test_invalid_chart_short_circuits_before_configuration_and_retrieval(chart, monkeypatch):
-    from human_design.vision.models import ParseResult
-
-    raw = replace(chart.raw_vision, personality=replace(chart.raw_vision.personality, sun=None))
-    interpreted = interpret_bodygraph(raw)
-    invalid = BodyGraphExtractionResult(
-        raw,
-        interpreted.derived_chart_data,
-        validate_bodygraph_extraction(parse_result=ParseResult(raw), interpretation_result=interpreted),
-    )
-    assert not invalid.validation_result.is_valid
+def test_invalid_chart_short_circuits_before_configuration_and_retrieval(invalid_chart, monkeypatch):
     forbidden = Mock(side_effect=AssertionError("invalid chart must stop first"))
     monkeypatch.setattr(module, "load_config", forbidden)
     pipeline = ReadingPipeline(generator=forbidden)
-    result = pipeline.answer_chart_question(ChartQuestionRequest("Explain Profile", invalid))
+    result = pipeline.answer_chart_question(ChartQuestionRequest("Explain Profile", invalid_chart))
     assert result.status is AnswerStatus.INVALID_CHART
     assert result.citations == result.chart_facts_used == result.warnings == ()
     forbidden.assert_not_called()
@@ -352,19 +326,12 @@ def test_image_facade_reports_validated_chart_before_downstream_failure(chart, m
     validated.assert_called_once_with(chart)
 
 
-def test_image_facade_never_reports_an_invalid_chart(chart):
-    from human_design.vision.models import ParseResult
-
-    raw = replace(chart.raw_vision, personality=replace(chart.raw_vision.personality, sun=None))
-    derived = interpret_bodygraph(raw)
-    invalid = BodyGraphExtractionResult(
-        raw,
-        derived.derived_chart_data,
-        validate_bodygraph_extraction(parse_result=ParseResult(raw), interpretation_result=derived),
-    )
+def test_image_facade_never_reports_an_invalid_chart(invalid_chart):
     validated = Mock()
     generator = Mock(side_effect=AssertionError("invalid chart must stop first"))
-    result = ReadingPipeline(extractor=Mock(return_value=invalid), generator=generator).answer_chart_image_question(
+    result = ReadingPipeline(
+        extractor=Mock(return_value=invalid_chart), generator=generator
+    ).answer_chart_image_question(
         ChartImageQuestionRequest("Explain Profile", Path("unread.png")), on_validated_chart=validated
     )
     assert result.status is AnswerStatus.INVALID_CHART

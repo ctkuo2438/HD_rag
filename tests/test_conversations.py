@@ -3,8 +3,7 @@
 import json
 import sqlite3
 import stat
-from dataclasses import asdict, replace
-from pathlib import Path
+from dataclasses import asdict
 
 import pytest
 
@@ -16,39 +15,9 @@ from human_design.reading.conversations import (
     UnknownConversationError,
     conversation_title,
 )
-from human_design.vision.interpreter import interpret_bodygraph
-from human_design.vision.models import BodyGraphExtractionResult, ParseResult, bodygraph_result_from_dict
-from human_design.vision.parser import parse_bodygraph_raw_extraction_json
-from human_design.vision.validation import validate_bodygraph_extraction
+from human_design.vision.models import bodygraph_result_from_dict
 
-FIXTURE = Path(__file__).parent / "fixtures/bodygraph/test1_raw_response.json"
 ANSWER = {"status": "ok", "markdown": "A reflective answer. [S1]", "citations": [{"id": "S1"}]}
-
-
-@pytest.fixture
-def chart():
-    parsed = parse_bodygraph_raw_extraction_json(FIXTURE.read_text())
-    interpreted = interpret_bodygraph(parsed.raw_vision)
-    result = BodyGraphExtractionResult(
-        parsed.raw_vision,
-        interpreted.derived_chart_data,
-        validate_bodygraph_extraction(parse_result=parsed, interpretation_result=interpreted),
-    )
-    assert result.validation_result.is_valid
-    return result
-
-
-@pytest.fixture
-def invalid_chart(chart):
-    raw = replace(chart.raw_vision, personality=replace(chart.raw_vision.personality, sun=None))
-    interpreted = interpret_bodygraph(raw)
-    result = BodyGraphExtractionResult(
-        raw,
-        interpreted.derived_chart_data,
-        validate_bodygraph_extraction(parse_result=ParseResult(raw), interpretation_result=interpreted),
-    )
-    assert not result.validation_result.is_valid
-    return result
 
 
 @pytest.fixture
