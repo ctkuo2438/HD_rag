@@ -6,7 +6,7 @@ Unit tests check each module in isolation, and passing them does not prove the a
 
 [scripts/smoke_offline.py](../scripts/smoke_offline.py) builds a synthetic PDF and a temporary hybrid index. It then runs scripted questions through real PDF extraction, chunking, Chroma, BM25, RRF, prompt rendering, answer validation and the web app. Only the embedding model, the answer model and Vision extraction are deterministic fakes. The fake answers use shapes real models produce, such as grouped citations and Markdown images. The corpus includes heading-only and page-number pages, as real books do.
 
-The check never reads `.env`, production indexes or private charts, and calls no provider. Its output names statuses, error codes and citation IDs, never passages or prompts. Use the [offline environment](../README.md#default-verification) and replace `uv run pytest` with:
+The check never reads `.env`, production indexes or private charts, and calls no provider. Its output names statuses, error codes and citation IDs, never passages or prompts. Use the [offline environment](development.md#offline-verification) and replace `uv run pytest` with:
 
 ```sh
 uv run python scripts/smoke_offline.py            # pipeline and web app checks

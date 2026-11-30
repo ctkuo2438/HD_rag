@@ -99,7 +99,7 @@ The pipeline order is: validate the question, check broad scope, adapt the chart
 
 ## CLI source map
 
-Each CLI script owns its argument parsing. Look for `parser.add_argument(...)` below, or run `uv run python scripts/<script>.py --help` with the [offline environment](../README.md#default-verification).
+Each CLI script owns its argument parsing. Look for `parser.add_argument(...)` below, or run `uv run python scripts/<script>.py --help` with the [offline environment](#offline-verification).
 
 | Tool | Source | Parser location |
 | --- | --- | --- |
@@ -115,9 +115,32 @@ Each CLI script owns its argument parsing. Look for `parser.add_argument(...)` b
 
 Environment settings come from [rag/config.py](../src/human_design/rag/config.py) (`load_config()`) and [vision/config.py](../src/human_design/vision/config.py) (`load_vision_config()`). Process values override `.env`, including provider opt-ins. API keys alone never enable paid calls.
 
+### Offline verification
+
+Default tests are offline, free and credential-independent; they use fakes and temporary storage. The explicit process values below override paid opt-ins in `.env`; unsetting inherited keys alone is not enough, because `.env` can supply them again.
+
+```sh
+env \
+  -u OPENAI_API_KEY \
+  -u COHERE_API_KEY \
+  HD_RAG_REAL_EMBEDDINGS=0 \
+  HD_RAG_REAL_GENERATION=0 \
+  HD_RAG_RERANK_PROVIDER=none \
+  HD_RAG_REAL_RERANK_API=0 \
+  HD_VISION_REAL_API=0 \
+  uv run pytest
+uv run ruff check .
+uv run ruff format --check .
+PYRIGHT_PYTHON_IGNORE_WARNINGS=1 uv run pyright
+git diff --check
+git status --short
+```
+
+Pyright runs on Node.js and uses an installed `node`; without one, its wrapper downloads Node on first use. `PYRIGHT_PYTHON_IGNORE_WARNINGS=1` skips the wrapper's online version check. To view the web app offline, use the same `env` prefix and replace `uv run pytest` with `uv run python scripts/web_app.py`; focused submissions then show safe configuration guidance.
+
 ### Tests and diagnostics
 
-Use the [explicit offline verification command](../README.md#default-verification) for routine checks and smoke tests. Tests use fake providers, sanitized fixtures and temporary storage, never production indexes. Add filenames after `uv run pytest` to run a subset:
+Use the [offline environment](#offline-verification) for routine checks and smoke tests. Tests use fake providers, sanitized fixtures and temporary storage, never production indexes. Add filenames after `uv run pytest` to run a subset:
 
 - Index build/reload: `test_ingestion.py`, `test_chunking.py`, `test_embeddings.py`, `test_hybrid_index.py`, `test_bm25.py`, `test_retriever.py`.
 - Charts: `test_bodygraph_parser.py`, `test_bodygraph_interpreter.py`, `test_bodygraph_validation.py`, `test_bodygraph_evaluation.py`, `test_extract_bodygraph.py`.
@@ -142,4 +165,4 @@ Chart evaluation reports activation exact matches, set precision/recall/F1, basi
 
 `scripts/evaluate_hybrid_retrieval.py` independently reports dense-only, BM25-only and RRF metrics: Hit@5, MRR@20, exact entity hits and expected source/page hits. It reloads indexes without rebuilding them. Aggregate thresholds determine exit status; unlabeled metrics are excluded. Real dense evaluation requires the embeddings opt-in and incurs cost.
 
-Manual answer review checks relevance, groundedness, citation usefulness, clarity and reflective framing. Automated tests do not use an LLM judge.
+Manual answer review checks relevance, groundedness, citation usefulness, clarity and reflective framing. Chart facts should match the validated chart, book claims should be supported by the cited passages, and answers must not give diagnoses, guarantees or medical, legal or financial advice. Automated tests do not use an LLM judge.
