@@ -120,6 +120,7 @@ Environment settings come from [rag/config.py](../src/human_design/rag/config.py
 Default tests are offline, free and credential-independent; they use fakes and temporary storage. The explicit process values below override paid opt-ins in `.env`; unsetting inherited keys alone is not enough, because `.env` can supply them again.
 
 ```sh
+uv sync --locked --all-extras
 env \
   -u OPENAI_API_KEY \
   -u COHERE_API_KEY \
@@ -136,7 +137,7 @@ git diff --check
 git status --short
 ```
 
-Pyright runs on Node.js and uses an installed `node`; without one, its wrapper downloads Node on first use. `PYRIGHT_PYTHON_IGNORE_WARNINGS=1` skips the wrapper's online version check. To view the web app offline, use the same `env` prefix and replace `uv run pytest` with `uv run python scripts/web_app.py`; focused submissions then show safe configuration guidance.
+`--all-extras` installs the optional Cohere dependency so Pyright can check that integration. [CI](../.github/workflows/ci.yml) runs these checks, the browser smoke check and a Docker build of the `app` stage on every push to main and every pull request, with no keys or `.env`. Pyright runs on Node.js and uses an installed `node`; without one, its wrapper downloads Node on first use. `PYRIGHT_PYTHON_IGNORE_WARNINGS=1` skips the wrapper's online version check. To view the web app offline, use the same `env` prefix and replace `uv run pytest` with `uv run python scripts/web_app.py`; focused submissions then show safe configuration guidance.
 
 ### Tests and diagnostics
 

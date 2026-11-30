@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Offline checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The offline gate from AGENTS.md. CI has no keys or .env; the explicit values keep it that way.
+    env:
+      HD_RAG_REAL_EMBEDDINGS: "0"
+      HD_RAG_REAL_GENERATION: "0"
+      HD_RAG_RERANK_PROVIDER: none
+      HD_RAG_REAL_RERANK_API: "0"
+      HD_VISION_REAL_API: "0"
+      PYRIGHT_PYTHON_IGNORE_WARNINGS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.11.32" # same as the Dockerfile
+          enable-cache: true
+      # Extras too, so Pyright can check the optional Cohere integration.
+      - name: Install from the lock file
+        run: uv sync --locked --all-extras
+      - name: Tests
+        run: uv run pytest
+      - name: Lint
+        run: uv run ruff check .
+      - name: Format
+        run: uv run ruff format --check .
+      - name: Type check
+        run: uv run pyright
+      - name: Browser smoke check
+        run: uv run python scripts/smoke_offline.py --browser
+
+  docker:
+    name: Docker app image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The release stage also needs the knowledge index, which stays out of the repository.
+      - name: Build the app stage
+        run: docker build --target app --tag hd-rag:ci .
+      - name: Start the container and load the page
+        run: |
+          docker run --detach --name hd-rag-ci --publish 127.0.0.1:8501:8501 \
+            --env HD_RAG_REAL_EMBEDDINGS=0 --env HD_RAG_REAL_GENERATION=0 --env HD_VISION_REAL_API=0 \
+            hd-rag:ci
+          for _ in $(seq 60); do
+            health=$(docker inspect --format '{{.State.Health.Status}}' hd-rag-ci)
+            [ "$health" = healthy ] && break
+            sleep 2
+          done
+          echo "health: $health"
+          test "$health" = healthy
+          for path in / /static/app.css /static/app.js /api/conversations; do
+            curl --fail --silent --show-error --output /dev/null "http://127.0.0.1:8501$path"
+            echo "200 $path"
+          done
+      - name: Container logs
+        if: failure()
+        run: docker logs hd-rag-ci

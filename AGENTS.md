@@ -41,6 +41,7 @@
 Full offline verification:
 
 ```sh
+uv sync --locked --all-extras
 env \
   -u OPENAI_API_KEY \
   -u COHERE_API_KEY \
