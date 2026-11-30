@@ -1,6 +1,6 @@
 services:
   app:
-    image: ${HD_RAG_IMAGE:-ghcr.io/ctkuo2438/hd-rag:0.1.0}
+    image: ${HD_RAG_IMAGE:-ghcr.io/ctkuo2438/hd-rag:0.2.0}
     init: true
     ports:
       - "127.0.0.1:8501:8501"
@@ -19,12 +19,12 @@ services:
       HD_RAG_RERANK_PROVIDER: ${HD_RAG_RERANK_PROVIDER:-none}
       HD_RAG_RERANK_MODEL: ${HD_RAG_RERANK_MODEL:-rerank-v4.0-pro}
       HD_RAG_REAL_RERANK_API: ${HD_RAG_REAL_RERANK_API:-0}
-      HD_RAG_GENERATION_MODEL: ${HD_RAG_GENERATION_MODEL:-gpt-5.6-terra}
+      HD_RAG_GENERATION_MODEL: ${HD_RAG_GENERATION_MODEL:-gpt-6.2-astra}
       # This consumer launcher opts into paid questions. Page load makes no API calls.
       # Explicit process values of 0 still override these defaults for offline checks.
       HD_RAG_REAL_GENERATION: ${HD_RAG_REAL_GENERATION:-1}
       HD_RAG_REAL_EMBEDDINGS: ${HD_RAG_REAL_EMBEDDINGS:-1}
-      HD_VISION_MODEL: ${HD_VISION_MODEL:-gpt-5.5}
+      HD_VISION_MODEL: ${HD_VISION_MODEL:-gpt-6.2-astra}
       HD_VISION_REASONING_EFFORT: ${HD_VISION_REASONING_EFFORT:-high}
       HD_VISION_REAL_API: ${HD_VISION_REAL_API:-1}
     volumes:

@@ -38,7 +38,7 @@ CMD ["python", "scripts/web_app.py", "--host", "0.0.0.0", "--port", "8501", "--d
 # The maintainer supplies a separate, local build context containing the existing
 # index. The normal source context still excludes storage and private inputs.
 FROM app AS release
-ARG VERSION=0.1.0
+ARG VERSION=0.2.0
 LABEL org.opencontainers.image.source="https://github.com/ctkuo2438/HD_rag" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.title="Human Design RAG"

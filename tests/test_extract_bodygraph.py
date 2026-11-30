@@ -468,7 +468,7 @@ def test_cli_loads_only_controlled_working_directory_dotenv(
 def test_env_example_documents_safe_phase2_defaults() -> None:
     contents = ENV_EXAMPLE_PATH.read_text(encoding="utf-8")
 
-    assert "HD_VISION_MODEL=gpt-5.5" in contents
+    assert "HD_VISION_MODEL=gpt-6.2-astra" in contents
     assert "HD_VISION_REASONING_EFFORT=high" in contents
     assert "HD_VISION_REAL_API=0" in contents
     assert "sk-" not in contents

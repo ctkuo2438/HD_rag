@@ -10,7 +10,7 @@ from pathlib import Path
 from dotenv import dotenv_values
 
 
-_DEFAULT_MODEL = "gpt-5.5"
+_DEFAULT_MODEL = "gpt-6.2-astra"
 _DEFAULT_REASONING_EFFORT = "high"
 _ALLOWED_REASONING_EFFORTS = frozenset({"none", "low", "medium", "high", "xhigh"})
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})

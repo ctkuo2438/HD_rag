@@ -24,7 +24,7 @@ def _clear_vision_process_env(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_default_config_values() -> None:
     config = load_vision_config({})
 
-    assert config.model == "gpt-5.5"
+    assert config.model == "gpt-6.2-astra"
     assert config.reasoning_effort == "high"
     assert config.real_api_enabled is False
     assert config.openai_api_key is None
@@ -206,7 +206,7 @@ def test_missing_dotenv_uses_defaults(
 
     config = load_vision_config(dotenv_path=tmp_path / "missing.env")
 
-    assert config.model == "gpt-5.5"
+    assert config.model == "gpt-6.2-astra"
     assert config.reasoning_effort == "high"
     assert config.real_api_enabled is False
     assert config.openai_api_key is None
