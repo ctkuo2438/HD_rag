@@ -40,7 +40,8 @@ from human_design.reading.conversations import (
     Message,
     UnknownConversationError,
 )
-from human_design.reading.models import AnswerResult, AnswerStatus
+from human_design.reading.history import MAX_TURNS
+from human_design.reading.models import AnswerResult, AnswerStatus, ConversationTurn
 from human_design.reading.pipeline import ReadingPipelineError
 from human_design.reading.query_builder import InvalidQuestionError, validate_query
 from human_design.vision.models import BodyGraphExtractionResult
@@ -149,14 +150,19 @@ def answer_question(
     """Validate the question, the conversation, then the upload, before any pipeline work.
 
     An upload becomes the conversation's chart once it validates; a later question
-    without an upload reuses the conversation's saved chart.
+    without an upload reuses the conversation's saved chart. Recent turns of the
+    conversation go with the question, so follow-ups can refer to earlier answers.
     """
     query = validate_query(query)
     conversation = None
+    history: tuple[ConversationTurn, ...] = ()
     if conversation_id is not None:
-        conversation = store.conversation(owner.existing, conversation_id) if owner.existing else None
-        if conversation is None:
+        owner_id = owner.existing
+        conversation = store.conversation(owner_id, conversation_id) if owner_id else None
+        if owner_id is None or conversation is None:
             raise UnknownConversationError("Unknown conversation")
+        recent = store.messages(owner_id, conversation.id)[-MAX_TURNS:]
+        history = tuple(ConversationTurn(message.question, message.answer["markdown"]) for message in recent)
 
     chart_ref = None
     if upload is not None:
@@ -173,7 +179,7 @@ def answer_question(
         saved = store.chart(owner.existing, digest) if owner.existing else None
         if saved is not None:
             chart_ref = ChartRef(digest, name)
-            result = new_pipeline().answer_chart_question(ChartQuestionRequest(query, saved))
+            result = new_pipeline().answer_chart_question(ChartQuestionRequest(query, saved, history))
         else:
             validated: list[ChartRef] = []
 
@@ -188,16 +194,16 @@ def answer_question(
                 image_path = Path(directory) / ("bodygraph" + suffix)
                 image_path.write_bytes(image_data)
                 result = new_pipeline().answer_chart_image_question(
-                    ChartImageQuestionRequest(query, image_path), on_validated_chart=remember_chart
+                    ChartImageQuestionRequest(query, image_path, history), on_validated_chart=remember_chart
                 )
             chart_ref = validated[0] if validated else None
     elif conversation is not None and conversation.chart_digest is not None:
         saved = store.chart(owner.id(), conversation.chart_digest)
         if saved is None:
             raise ConversationStoreError("The saved chart is no longer available; upload the chart again")
-        result = new_pipeline().answer_chart_question(ChartQuestionRequest(query, saved))
+        result = new_pipeline().answer_chart_question(ChartQuestionRequest(query, saved, history))
     else:
-        result = new_pipeline().answer_knowledge_question(KnowledgeQuestionRequest(query))
+        result = new_pipeline().answer_knowledge_question(KnowledgeQuestionRequest(query, history))
 
     answer = stored_answer(result)
     saved_conversation = store.add_message(owner.id(), conversation_id, query, answer, chart=chart_ref)
@@ -222,6 +228,7 @@ def stored_answer(answer: AnswerResult) -> dict[str, Any]:
         ],
         "chart_facts": [{"field": fact.field, "value": str(fact.value)} for fact in answer.chart_facts_used],
         "warnings": list(answer.warnings),
+        "resolved_question": answer.resolved_question,
     }
 
 
@@ -241,6 +248,8 @@ def display_answer(answer: dict[str, Any]) -> dict[str, Any]:
             for fact in answer["chart_facts"]
         ],
         "warnings": answer["warnings"],
+        # Answers saved before follow-ups were restated have no resolved question.
+        "resolved_question": answer.get("resolved_question"),
     }
 
 

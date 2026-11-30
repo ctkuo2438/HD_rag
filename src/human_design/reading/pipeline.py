@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from human_design.rag.bm25 import load_bm25_retriever
@@ -14,18 +14,20 @@ from human_design.rag.hybrid_retriever import HybridRetriever, Retriever
 from human_design.rag.reranker import Reranker, create_reranker
 from human_design.rag.retriever import load_dense_retriever
 from human_design.reading.chart_context import InvalidChartError, build_chart_context
-from human_design.reading.generator import GenerationError, generate_answer
+from human_design.reading.generator import GenerationError, generate_answer, rewrite_question
+from human_design.reading.history import recent_history
 from human_design.reading.models import (
     AnswerResult,
     AnswerStatus,
     ChartContext,
     ChartImageQuestionRequest,
     ChartQuestionRequest,
+    ConversationTurn,
     KnowledgeQuestionRequest,
     PromptContext,
 )
 from human_design.reading.prompt import build_prompt_context
-from human_design.reading.query_builder import build_retrieval_queries, validate_query
+from human_design.reading.query_builder import InvalidQuestionError, build_retrieval_queries, validate_query
 from human_design.vision.config import load_vision_config
 from human_design.vision.models import BodyGraphExtractionResult
 from human_design.vision.pipeline import extract_bodygraph
@@ -98,12 +100,13 @@ class ReadingPipeline:
     reranker: Reranker | None = field(default=None, repr=False)
     generator: Callable[[PromptContext, AppConfig], AnswerResult] | None = field(default=None, repr=False)
     extractor: Callable[[Path], BodyGraphExtractionResult] | None = field(default=None, repr=False)
+    rewriter: Callable[[str, tuple[ConversationTurn, ...], AppConfig], str] | None = field(default=None, repr=False)
 
     def answer_knowledge_question(self, request: KnowledgeQuestionRequest) -> AnswerResult:
         query = validate_query(request.query)
         if _needs_focus(query):
             return _focus_result()
-        return self._answer(query, None)
+        return self._answer(query, None, request.history)
 
     def answer_chart_question(self, request: ChartQuestionRequest) -> AnswerResult:
         query = validate_query(request.query)
@@ -116,7 +119,7 @@ class ReadingPipeline:
                 AnswerStatus.INVALID_CHART,
                 "The chart failed validation. Please correct the chart extraction before asking again.",
             )
-        return self._answer(query, context)
+        return self._answer(query, context, request.history)
 
     def answer_chart_image_question(
         self,
@@ -139,7 +142,7 @@ class ReadingPipeline:
             raise ReadingPipelineError("BodyGraph extraction must return BodyGraphExtractionResult")
         if result.validation_result.is_valid and on_validated_chart is not None:
             on_validated_chart(result)
-        return self.answer_chart_question(ChartQuestionRequest(query, result))
+        return self.answer_chart_question(ChartQuestionRequest(query, result, request.history))
 
     def _settings(self) -> AppConfig:
         if self.config is not None:
@@ -176,9 +179,43 @@ class ReadingPipeline:
                 "Cannot load matching Phase 3 indexes; check HD_RAG_INDEX_DIR and rebuild the hybrid index"
             ) from None
 
-    def _answer(self, query: str, chart: ChartContext | None) -> AnswerResult:
-        request, selected = build_retrieval_queries(query, chart)
+    def _resolve(self, query: str, turns: tuple[ConversationTurn, ...], config: AppConfig) -> str:
+        """Restate a follow-up as a standalone question; safe errors only."""
+        rewriter = self.rewriter if self.rewriter is not None else rewrite_question
+        try:
+            return validate_query(rewriter(query, turns, config))
+        except GenerationError as exc:
+            raise ReadingPipelineError(f"Follow-up rewrite failed [{exc.code}]: {exc}") from None
+        except InvalidQuestionError:
+            raise ReadingPipelineError(
+                "Follow-up rewrite failed [rewrite_output]: The rewrite was not a valid question"
+            ) from None
+        except Exception:
+            raise ReadingPipelineError(
+                "Follow-up rewrite failed [unexpected_error]: An unexpected rewrite error occurred"
+            ) from None
+
+    def _answer(self, query: str, chart: ChartContext | None, history: Sequence[ConversationTurn]) -> AnswerResult:
         config = self._settings()
+        turns = recent_history(history)
+        # A follow-up such as "What does that mean?" is retrieved and scoped as the
+        # standalone question it stands for; the model still sees the user's words.
+        resolved = self._resolve(query, turns, config) if turns else query
+        restated = resolved if resolved != query else None
+        if restated is not None and _needs_focus(restated):
+            return _focus_result()
+        result = self._grounded_answer(query, restated, chart, turns, config)
+        return result if restated is None else replace(result, resolved_question=restated)
+
+    def _grounded_answer(
+        self,
+        query: str,
+        restated: str | None,
+        chart: ChartContext | None,
+        turns: tuple[ConversationTurn, ...],
+        config: AppConfig,
+    ) -> AnswerResult:
+        request, selected = build_retrieval_queries(restated or query, chart)
         dense, sparse = self._retrievers(config)
         result = HybridRetriever(dense, sparse, config).retrieve(request)
         if not result.candidates:
@@ -193,7 +230,7 @@ class ReadingPipeline:
             ) from None
         if not final:
             return _insufficient_evidence()
-        prompt = build_prompt_context(request.original_query, selected, final)
+        prompt = build_prompt_context(query, selected, final, history=turns, resolved_question=restated)
         try:
             generator = self.generator if self.generator is not None else generate_answer
             return generator(prompt, config)

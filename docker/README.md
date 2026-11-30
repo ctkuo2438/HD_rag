@@ -34,6 +34,8 @@ the providers directly; there is no project-hosted server. Keep `.env` private.
 OpenAI receives your question, selected passages/chart facts, and any uploaded
 image. The first image extraction can take several minutes; later questions in the
 same conversation, and the same image in a new conversation, reuse the saved chart.
+A follow-up in a conversation also sends its recent questions and answers, and makes
+one extra small request that restates the follow-up as a standalone question.
 
 Cohere reranking is optional and disabled by default. To enable it, set these in
 `.env` (its dependency and model default are already provided):

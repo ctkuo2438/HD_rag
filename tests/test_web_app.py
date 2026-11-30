@@ -16,11 +16,13 @@ from human_design.rag.config import load_config
 from human_design.rag.models import RetrievedChunk
 from human_design.rag.reranker import NoOpReranker
 from human_design.reading.conversations import ConversationStore
+from human_design.reading.history import MAX_TURNS
 from human_design.reading.models import (
     AnswerResult,
     AnswerStatus,
     ChartFact,
     ChartImageQuestionRequest,
+    ConversationTurn,
     KnowledgeQuestionRequest,
     SourceCitation,
 )
@@ -212,6 +214,37 @@ def test_history_lists_reads_and_continues_conversations(web, store, fake):
     assert [m["question"] for m in opened["messages"]] == ["What is Sacral Authority?", "And its Strategy?"]
     assert "<strong>reflective</strong>" in opened["messages"][1]["answer"]["html"]
     assert service.answer_knowledge_question.call_count == 3
+
+
+def test_follow_ups_carry_the_recent_turns_of_their_own_conversation(web, store, fake):
+    service, constructor = fake
+    c = client(web, store, constructor)
+    first = ask(c, "What is Sacral Authority?").json()["conversation"]["id"]
+    ask(c, "What is a Projector?")  # another conversation never leaks into the first
+    ask(c, "And its Strategy?", conversation=first)
+    calls = service.answer_knowledge_question.call_args_list
+    assert calls[0].args[0].history == () and calls[1].args[0].history == ()
+    shown = result().answer_markdown
+    assert calls[2].args[0] == KnowledgeQuestionRequest(
+        "And its Strategy?", (ConversationTurn("What is Sacral Authority?", shown),)
+    )
+    for number in range(MAX_TURNS + 2):
+        ask(c, f"Follow-up {number}", conversation=first)
+    sent = service.answer_knowledge_question.call_args.args[0].history
+    assert len(sent) == MAX_TURNS and sent[-1].question == f"Follow-up {MAX_TURNS}"
+
+
+def test_the_restated_follow_up_is_saved_and_shown(web, store, fake):
+    service, constructor = fake
+    c = client(web, store, constructor)
+    conversation = ask(c, "Which centers are defined?").json()["conversation"]["id"]
+    service.answer_knowledge_question.return_value = replace(
+        result(), resolved_question="How many centers are defined in my chart?"
+    )
+    reply = ask(c, "How many?", conversation=conversation).json()
+    assert reply["message"]["answer"]["resolved_question"] == "How many centers are defined in my chart?"
+    saved = c.get(f"/api/conversations/{conversation}").json()["messages"]
+    assert [m["answer"]["resolved_question"] for m in saved] == [None, "How many centers are defined in my chart?"]
 
 
 def test_deleting_a_conversation_removes_it_for_good(web, store, fake):
@@ -488,6 +521,7 @@ def chart_flow():
 
     dense, sparse = retriever("dense"), retriever("sparse")
     generator = Mock(side_effect=generate)
+    rewriter = Mock(side_effect=lambda question, turns, config: question)  # follow-ups are already standalone
     service = ReadingPipeline(
         config=load_config(env={}),
         extractor=extractor,
@@ -495,9 +529,16 @@ def chart_flow():
         sparse_retriever=sparse,
         reranker=NoOpReranker(),
         generator=generator,
+        rewriter=rewriter,
     )
     return SimpleNamespace(
-        chart=chart, extractor=extractor, generator=generator, dense=dense, sparse=sparse, factory=lambda: service
+        chart=chart,
+        extractor=extractor,
+        generator=generator,
+        rewriter=rewriter,
+        dense=dense,
+        sparse=sparse,
+        factory=lambda: service,
     )
 
 
@@ -518,6 +559,11 @@ def test_a_conversation_keeps_its_chart_for_later_questions(web, store, chart_fl
     assert chart_flow.generator.call_count == 2
     assert chart_flow.dense.retrieve.call_count == chart_flow.sparse.retrieve.call_count == 2
     assert {f.field for f in chart_flow.generator.call_args.args[0].chart_facts} == {"active_channel"}
+    question, turns, _ = chart_flow.rewriter.call_args.args
+    assert question == "How many channels do I have?" and [t.question for t in turns] == [
+        "How should I make decisions?"
+    ]
+    assert chart_flow.generator.call_args.args[0].history == turns
     for private in ("Synthetic reference passage.", "raw_vision", "derived_chart_data"):
         assert private not in first.text + second.text
     assert b"synthetic-image" not in db_path.read_bytes()  # images are never stored

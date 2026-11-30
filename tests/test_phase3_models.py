@@ -20,6 +20,7 @@ from human_design.reading.models import (
     ChartFact,
     ChartImageQuestionRequest,
     ChartQuestionRequest,
+    ConversationTurn,
     KnowledgeQuestionRequest,
     PromptContext,
     PromptSource,
@@ -66,11 +67,14 @@ def chart_result() -> BodyGraphExtractionResult:
 @pytest.mark.parametrize(
     ("model", "hints"),
     [
-        (KnowledgeQuestionRequest, {"query": str}),
-        (ChartImageQuestionRequest, {"query": str, "bodygraph_image": Path}),
+        (KnowledgeQuestionRequest, {"query": str, "history": tuple[ConversationTurn, ...]}),
+        (
+            ChartImageQuestionRequest,
+            {"query": str, "bodygraph_image": Path, "history": tuple[ConversationTurn, ...]},
+        ),
         (
             ChartQuestionRequest,
-            {"query": str, "bodygraph_result": BodyGraphExtractionResult},
+            {"query": str, "bodygraph_result": BodyGraphExtractionResult, "history": tuple[ConversationTurn, ...]},
         ),
     ],
 )
@@ -309,7 +313,14 @@ def test_chart_context_rejects_ambiguous_fact_paths() -> None:
 def test_prompt_contains_only_question_selected_facts_and_final_sources() -> None:
     source = PromptSource(citation_id="S1", chunk=_chunk(source_relpath="books/reference.pdf"))
     context = PromptContext(user_question="What is Gate 42?", chart_facts=[_fact()], sources=[source])
-    assert {item.name for item in fields(context)} == {"user_question", "chart_facts", "sources"}
+    assert {item.name for item in fields(context)} == {
+        "user_question",
+        "chart_facts",
+        "sources",
+        "history",
+        "resolved_question",
+    }
+    assert context.history == () and context.resolved_question is None
     assert context.chart_facts == (_fact(),)
     assert context.sources == (source,)
     assert source.chunk.source_relpath == "books/reference.pdf"
@@ -509,7 +520,15 @@ def test_citation_and_answer_exclude_internal_provenance() -> None:
         warnings=["SAFE_WARNING"],
     )
     output = json.loads(json.dumps(asdict(answer), allow_nan=False))
-    assert set(output) == {"status", "answer_markdown", "citations", "chart_facts_used", "warnings"}
+    assert set(output) == {
+        "status",
+        "answer_markdown",
+        "citations",
+        "chart_facts_used",
+        "warnings",
+        "resolved_question",
+    }
+    assert output["resolved_question"] is None
     assert output["status"] == "ok"
     assert output["citations"][0] == asdict(citation)
     assert output["chart_facts_used"][0]["source_path"] == _fact().source_path

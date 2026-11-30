@@ -51,9 +51,9 @@ from human_design.rag.hybrid_index import build_hybrid_index, load_manifest
 from human_design.rag.reranker import NoOpReranker
 from human_design.rag.retriever import load_dense_retriever
 from human_design.reading import ChartQuestionRequest, KnowledgeQuestionRequest, ReadingPipeline
-from human_design.reading.generator import generate_answer
 from human_design.reading.conversations import ConversationStore
-from human_design.reading.models import AnswerResult, PromptContext
+from human_design.reading.generator import generate_answer, rewrite_question
+from human_design.reading.models import AnswerResult, ConversationTurn, PromptContext
 from human_design.reading.pipeline import ReadingPipelineError
 from human_design.vision.constants import PLANETARY_FIELDS, UNRESOLVED_BASIC_INFO_VALUES
 from human_design.vision.interpreter import interpret_bodygraph
@@ -89,6 +89,8 @@ _DECISION = "How should I make decisions?"
 _PROFILE = "What is my Profile?"
 _GROUPED = "What is Emotional Authority?"
 _EXFILTRATION = "What is Sacral Authority?"
+# A follow-up that names no topic; the fake rewrite model restates it as _PROFILE.
+_FOLLOW_UP = "And what does it say about how I learn?"
 
 
 def _scripted_answers(leak_url: str) -> dict[str, tuple[str, list[str]]]:
@@ -158,6 +160,7 @@ class _Recorder:
     """Prompt contexts the fake model received, for checks on what reached the prompt."""
 
     prompts: list[PromptContext] = field(default_factory=list)
+    rewrites: list[tuple[str, tuple[ConversationTurn, ...]]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -208,9 +211,16 @@ def offline_pipeline(
     """The real pipeline over the offline index, with fake embedding, model and Vision."""
     answers = _scripted_answers(leak_url)
 
+    def rewrite(question: str, turns: tuple[ConversationTurn, ...], rewrite_config: AppConfig) -> str:
+        recorder.rewrites.append((question, turns))
+        standalone = {_FOLLOW_UP: _PROFILE}.get(question, question)
+        return rewrite_question(
+            question, turns, rewrite_config, client=_AnswerModel({"standalone_question": standalone})
+        )
+
     def generate(prompt: PromptContext, generation_config: AppConfig) -> AnswerResult:
         recorder.prompts.append(prompt)
-        answer, used = answers[prompt.user_question]
+        answer, used = answers[prompt.resolved_question or prompt.user_question]
         payload = {
             "answer_markdown": answer,
             "used_source_ids": used,
@@ -227,6 +237,7 @@ def offline_pipeline(
         reranker=NoOpReranker(),
         generator=generate,
         extractor=extractor,
+        rewriter=rewrite,
     )
 
 
@@ -396,10 +407,10 @@ def run_web_checks(config: AppConfig) -> list[Check]:
     with tempfile.TemporaryDirectory(prefix="hd-smoke-history-") as history:
         store = ConversationStore(Path(history) / "web_app.sqlite3")
         app = _web_app_module().create_app(store, lambda: offline_pipeline(config, recorder, extractor=extract))
-        return _web_checks(TestClient(app), extractions)
+        return _web_checks(TestClient(app), extractions, recorder)
 
 
-def _web_checks(client: Any, extractions: list[str]) -> list[Check]:
+def _web_checks(client: Any, extractions: list[str], recorder: _Recorder) -> list[Check]:
     def ask(
         question: str, image: tuple[str, bytes, str] | None = None, conversation: str | None = None
     ) -> tuple[int, dict[str, Any]]:
@@ -451,6 +462,27 @@ def _web_checks(client: Any, extractions: list[str]) -> list[Check]:
             "History lists conversations and reopens their answers",
             len(listed) == 2 and listed[0] == conversation and [m["question"] for m in opened] == [_DECISION, _PROFILE],
             f"conversations={len(listed)} reopened_messages={len(opened)}",
+        )
+    )
+
+    status, body = ask(_FOLLOW_UP, conversation=conversation)
+    answer = body.get("message", {}).get("answer", {})
+    question, turns = recorder.rewrites[-1] if recorder.rewrites else ("", ())
+    prompt = recorder.prompts[-1]
+    facts = [fact["label"] for fact in answer.get("chart_facts", [])]
+    checks.append(
+        Check(
+            "F16",
+            "Follow-up is answered as its standalone question",
+            status == 200
+            and question == _FOLLOW_UP
+            and [t.question for t in turns] == [_DECISION, _PROFILE]
+            and not any("[S" in t.answer for t in turns)
+            and answer.get("resolved_question") == _PROFILE
+            and prompt.user_question == _FOLLOW_UP
+            and prompt.history == turns
+            and facts == ["Profile"],
+            f"http={status} turns={len(turns)} resolved={answer.get('resolved_question') == _PROFILE} facts={facts}",
         )
     )
     return checks
@@ -749,6 +781,20 @@ def run_browser_checks(work_dir: Path) -> list[Check]:
                     "Browser reopens the saved conversation after a reload",
                     listed and restored and reopened == ["S1", "S2"],
                     f"listed={listed} restored={restored} sources={reopened}",
+                )
+            )
+
+            followed = browser.ask(
+                _FOLLOW_UP, "document.querySelectorAll('#messages .message-assistant .prose').length === 2"
+            )
+            restated = browser.evaluate("document.querySelector('#messages .resolved')?.innerText ?? ''")
+            browser.screenshot(screenshots / "follow_up.png")
+            checks.append(
+                Check(
+                    "F16",
+                    "Browser shows what a follow-up was answered as",
+                    followed and _PROFILE in restated,
+                    f"answered={followed} restated={_PROFILE in restated}",
                 )
             )
         finally:

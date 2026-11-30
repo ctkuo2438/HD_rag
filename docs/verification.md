@@ -15,7 +15,7 @@ uv run python scripts/smoke_offline.py --browser  # also drive headless Chrome
 
 The default test run already includes the pipeline and web app checks through `tests/test_smoke_offline.py`. The web app checks call the real FastAPI routes in process.
 
-The browser checks are opt-in, because they need Chrome or Chromium on macOS or Linux; set `HD_SMOKE_CHROME` to use another executable. They run the real app in a local uvicorn server and drive it with headless Chrome. They also count requests to a local server that stands in for an attacker: the server is shown to record requests, and the page's Content-Security-Policy must stop the browser from reaching it. After a reload, the saved conversation must reopen from the sidebar. Screenshots of the light, dark and phone layouts, the reopened conversation and the phone sidebar are saved under `<work-dir>/screenshots`; the work directory is printed and kept. Run the browser checks after changing the page, answer rendering or Markdown validation.
+The browser checks are opt-in, because they need Chrome or Chromium on macOS or Linux; set `HD_SMOKE_CHROME` to use another executable. They run the real app in a local uvicorn server and drive it with headless Chrome. They also count requests to a local server that stands in for an attacker: the server is shown to record requests, and the page's Content-Security-Policy must stop the browser from reaching it. After a reload, the saved conversation must reopen from the sidebar, and a follow-up there must show the question it was answered as. Screenshots of the light, dark and phone layouts, the reopened conversation and the phone sidebar are saved under `<work-dir>/screenshots`; the work directory is printed and kept. Run the browser checks after changing the page, answer rendering or Markdown validation.
 
 ## Feature map
 
@@ -36,10 +36,11 @@ The browser checks are opt-in, because they need Chrome or Chromium on macOS or 
 | F13 | Chart extraction CLI | Run `scripts/extract_bodygraph.py` | Parsed, derived and validated chart JSON | `test_extract_bodygraph.py`; the [mock-response smoke command](development.md#tests-and-diagnostics) |
 | F14 | Real providers | Enable paid opt-ins with real keys | Real embeddings, answers, Vision and optional Cohere work | Manual only, after explicit authorization |
 | F15 | Conversation history | Reload the page or pick a conversation in the sidebar | Saved questions and answers reappear; other browsers see none of them; deleting removes the answers and charts no other conversation uses | smoke: web, browser; `test_web_app.py`, `test_conversations.py` |
+| F16 | Follow-up questions | Ask "What does that mean?" after an answer | The follow-up is retrieved and scoped as a standalone question shown as "Answered as"; recent turns reach the prompt as untrusted context without old citation IDs | smoke: web, browser; `test_conversation_memory.py`, `test_web_app.py` |
 
 ## Not covered offline
 
-- Whether a real model follows the prompt, for example by citing correctly or avoiding links. Validation rejects violations, but only a paid answer review shows how often they happen.
+- Whether a real model follows the prompt, for example by citing correctly or avoiding links, and whether it restates follow-ups faithfully. Validation rejects violations, but only a paid answer review shows how often they happen.
 - Retrieval quality with real embeddings. Use `scripts/evaluate_hybrid_retrieval.py`, which incurs embedding cost.
 - Vision accuracy on real charts. Use `scripts/evaluate_bodygraph_extraction.py` with manually verified labels.
 - Visual layout beyond the browser screenshots.

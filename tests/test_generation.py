@@ -552,8 +552,14 @@ def test_injection_and_path_like_content_reaches_provider_only_as_escaped_data(c
     assert request["store"] is False and "tools" not in request
     assert escape(question, quote=True) in rendered and escape(passage, quote=True) in rendered
     assert "<system>" not in rendered and "/private/provenance.pdf" not in rendered
-    root = ElementTree.fromstring("<root>" + rendered[rendered.index("<user_question>") :] + "</root>")
-    assert [node.tag for node in root] == ["user_question", "chart_facts", "reference_sources"]
+    root = ElementTree.fromstring("<root>" + rendered[rendered.index("<conversation_history>") :] + "</root>")
+    assert [node.tag for node in root] == [
+        "conversation_history",
+        "user_question",
+        "resolved_question",
+        "chart_facts",
+        "reference_sources",
+    ]
     assert root.find("user_question").text == question
     element = root.find("reference_sources/source")
     assert element.text == passage and not list(element)

@@ -43,14 +43,28 @@ class UnsafeMarkdownError(ValueError):
 
 
 @dataclass(frozen=True)
+class ConversationTurn:
+    """An earlier question and the answer shown for it: untrusted context, never evidence."""
+
+    question: str
+    answer: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.question, str) or not isinstance(self.answer, str):
+            raise TypeError("question and answer must be strings")
+
+
+@dataclass(frozen=True)
 class KnowledgeQuestionRequest:
     """A focused knowledge question without chart context."""
 
     query: str
+    history: tuple[ConversationTurn, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
         if not isinstance(self.query, str):
             raise TypeError("query must be a string")
+        object.__setattr__(self, "history", _typed_tuple(self.history, ConversationTurn, "history"))
 
 
 @dataclass(frozen=True)
@@ -59,12 +73,14 @@ class ChartImageQuestionRequest:
 
     query: str
     bodygraph_image: Path
+    history: tuple[ConversationTurn, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
         if not isinstance(self.query, str):
             raise TypeError("query must be a string")
         if not isinstance(self.bodygraph_image, Path):
             raise TypeError("bodygraph_image must be a Path")
+        object.__setattr__(self, "history", _typed_tuple(self.history, ConversationTurn, "history"))
 
 
 @dataclass(frozen=True)
@@ -73,12 +89,14 @@ class ChartQuestionRequest:
 
     query: str
     bodygraph_result: BodyGraphExtractionResult
+    history: tuple[ConversationTurn, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
         if not isinstance(self.query, str):
             raise TypeError("query must be a string")
         if not isinstance(self.bodygraph_result, BodyGraphExtractionResult):
             raise TypeError("bodygraph_result must be BodyGraphExtractionResult")
+        object.__setattr__(self, "history", _typed_tuple(self.history, ConversationTurn, "history"))
 
 
 @dataclass(frozen=True)
@@ -152,15 +170,24 @@ class PromptSource:
 
 @dataclass(frozen=True)
 class PromptContext:
-    """Question, selected facts, and final sources; no image or provider state."""
+    """Question, selected facts, final sources and recent turns; no image or provider state.
+
+    resolved_question restates a follow-up with its references resolved, when that
+    differs from the question; retrieval and fact selection used it.
+    """
 
     user_question: str
     chart_facts: tuple[ChartFact, ...] = field(default_factory=tuple)
     sources: tuple[PromptSource, ...] = field(default_factory=tuple)
+    history: tuple[ConversationTurn, ...] = field(default_factory=tuple)
+    resolved_question: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.user_question, str):
             raise TypeError("user_question must be a string")
+        if self.resolved_question is not None and not isinstance(self.resolved_question, str):
+            raise TypeError("resolved_question must be a string or None")
+        object.__setattr__(self, "history", _typed_tuple(self.history, ConversationTurn, "history"))
         object.__setattr__(
             self,
             "chart_facts",
@@ -226,11 +253,15 @@ class AnswerResult:
     citations: tuple[SourceCitation, ...] = field(default_factory=tuple)
     chart_facts_used: tuple[ChartFact, ...] = field(default_factory=tuple)
     warnings: tuple[str, ...] = field(default_factory=tuple)
+    # The follow-up restated with its references resolved, shown so users see what was answered.
+    resolved_question: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "status", AnswerStatus(self.status))
         if not isinstance(self.answer_markdown, str):
             raise TypeError("answer_markdown must be a string")
+        if self.resolved_question is not None and not isinstance(self.resolved_question, str):
+            raise TypeError("resolved_question must be a string or None")
         object.__setattr__(
             self,
             "citations",
@@ -251,6 +282,8 @@ class AnswerResult:
         )
         object.__setattr__(self, "warnings", _typed_tuple(self.warnings, str, "warnings"))
         path_check = asdict(self)
+        # Like the question itself, the restated question is user text, not provenance.
+        del path_check["resolved_question"]
         path_check["answer_markdown"] = _markdown_path_check_text(self.answer_markdown)
         path_check["warnings"] = [_markdown_path_check_text(warning) for warning in self.warnings]
         _reject_absolute_paths(path_check)

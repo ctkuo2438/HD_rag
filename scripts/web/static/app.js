@@ -182,6 +182,12 @@ function sectionTitle(text, count) {
 
 function assistantMessage(answer) {
   const { item, body } = assistantShell();
+  if (answer.resolved_question) {
+    // A follow-up was answered as this standalone question; show what was looked up.
+    const restated = el("p", "resolved");
+    restated.append(el("span", "resolved-label", "Answered as"), el("span", "", answer.resolved_question));
+    body.append(restated);
+  }
   if (answer.html !== null) {
     const prose = el("div", "prose");
     prose.innerHTML = answer.html; // Rendered server-side with raw HTML, links and images disabled.

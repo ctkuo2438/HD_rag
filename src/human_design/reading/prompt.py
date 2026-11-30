@@ -8,6 +8,7 @@ from importlib.resources import files
 from human_design.rag.models import RetrievedChunk
 from human_design.reading.models import (
     ChartFact,
+    ConversationTurn,
     PromptContext,
     PromptSource,
     SourceCitation,
@@ -17,13 +18,37 @@ from human_design.reading.query_builder import validate_query
 
 
 _PROMPT_RESOURCE = "human_design_answer.txt"
+_REWRITE_RESOURCE = "standalone_question.txt"
+
+
+def _load_prompt(name: str, label: str) -> str:
+    resource = files("human_design.reading") / "prompts" / name
+    if not resource.is_file():
+        raise FileNotFoundError(f"{label} prompt not found: {name}")
+    return resource.read_text(encoding="utf-8")
 
 
 def load_reading_prompt() -> str:
-    resource = files("human_design.reading") / "prompts" / _PROMPT_RESOURCE
-    if not resource.is_file():
-        raise FileNotFoundError(f"Reading answer prompt not found: {_PROMPT_RESOURCE}")
-    return resource.read_text(encoding="utf-8")
+    return _load_prompt(_PROMPT_RESOURCE, "Reading answer")
+
+
+def load_rewrite_prompt() -> str:
+    return _load_prompt(_REWRITE_RESOURCE, "Follow-up rewrite")
+
+
+def _render_turns(turns: Sequence[ConversationTurn]) -> str:
+    """Earlier turns as escaped data, oldest first."""
+    return "\n".join(
+        f"  <turn>\n    <question>{escape(turn.question, quote=True)}</question>\n"
+        f"    <answer>{escape(turn.answer, quote=True)}</answer>\n  </turn>"
+        for turn in turns
+    )
+
+
+def render_rewrite_prompt(question: str, history: Sequence[ConversationTurn]) -> str:
+    """The prompt that restates a follow-up as a standalone question."""
+    validate_query(question)
+    return load_rewrite_prompt().format(conversation=_render_turns(history), question=escape(question, quote=True))
 
 
 def _safe_chunk(chunk: RetrievedChunk) -> RetrievedChunk:
@@ -50,13 +75,20 @@ def build_prompt_context(
     user_question: str,
     selected_facts: Sequence[ChartFact],
     final_chunks: Sequence[RetrievedChunk],
+    *,
+    history: Sequence[ConversationTurn] = (),
+    resolved_question: str | None = None,
 ) -> PromptContext:
     """Accept only Task 36 selected facts and sources already selected after fusion/reranking."""
     validate_query(user_question)
+    if resolved_question is not None:
+        validate_query(resolved_question)
     context = PromptContext(
         user_question,
         tuple(selected_facts),
         tuple(PromptSource(f"S{index}", _safe_chunk(chunk)) for index, chunk in enumerate(final_chunks, 1)),
+        tuple(history),
+        resolved_question,
     )
     _require_final_sources(context)
     return context
@@ -100,8 +132,11 @@ def render_reading_prompt(context: PromptContext) -> str:
             f'{key}="{escape(str(value), quote=True)}"' for key, value in attributes.items() if value is not None
         )
         sources.append(f"  <source {rendered_attributes}>{escape(chunk.text, quote=True)}</source>")
+    resolved = context.resolved_question
     return load_reading_prompt().format(
+        conversation_history=_render_turns(context.history),
         user_question=escape(context.user_question, quote=True),
+        resolved_question="" if resolved is None else escape(resolved, quote=True),
         chart_facts=chart_facts,
         reference_sources="\n".join(sources),
     )

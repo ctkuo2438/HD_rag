@@ -24,8 +24,11 @@ def chunk(identity="chunk-a", text="Synthetic reference passage.", **fields):
     return RetrievedChunk(identity, text, "reference.pdf", **fields)
 
 
+DATA_SECTIONS = ["conversation_history", "user_question", "resolved_question", "chart_facts", "reference_sources"]
+
+
 def sections(rendered):
-    return ElementTree.fromstring("<root>" + rendered[rendered.index("<user_question>") :] + "</root>")
+    return ElementTree.fromstring("<root>" + rendered[rendered.index("<conversation_history>") :] + "</root>")
 
 
 def test_packaged_template_loads_independently_of_cwd(tmp_path, monkeypatch):
@@ -108,7 +111,7 @@ def test_untrusted_text_round_trips_inside_escaped_data_sections(text):
     context = build_prompt_context(text, (), [chunk(text=text)])
     rendered = render_reading_prompt(context)
     root = sections(rendered)
-    assert [node.tag for node in root] == ["user_question", "chart_facts", "reference_sources"]
+    assert [node.tag for node in root] == DATA_SECTIONS
     assert root.find("user_question").text == text
     sources = root.findall("reference_sources/source")
     assert len(sources) == 1 and sources[0].attrib["id"] == "S1"

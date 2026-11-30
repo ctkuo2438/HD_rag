@@ -5,19 +5,21 @@ from __future__ import annotations
 import contextlib
 import json
 import re
+from collections.abc import Sequence
 from typing import Protocol, TypedDict, cast
 
 from human_design.rag.config import AppConfig
 from human_design.reading.models import (
     AnswerResult,
     AnswerStatus,
+    ConversationTurn,
     PromptContext,
     UnsafeMarkdownError,
     _markdown_path_check_text,
     _reject_absolute_paths,
 )
-from human_design.reading.prompt import build_source_citations, render_reading_prompt
-from human_design.reading.query_builder import validate_query
+from human_design.reading.prompt import build_source_citations, render_reading_prompt, render_rewrite_prompt
+from human_design.reading.query_builder import InvalidQuestionError, validate_query
 
 
 class GenerationError(ValueError):
@@ -63,6 +65,12 @@ _SCHEMA = {
         "limitations": {"type": "array", "items": {"type": "string"}},
     },
     "required": ["answer_markdown", "used_source_ids", "used_chart_fact_paths", "limitations"],
+    "additionalProperties": False,
+}
+_REWRITE_SCHEMA = {
+    "type": "object",
+    "properties": {"standalone_question": {"type": "string"}},
+    "required": ["standalone_question"],
     "additionalProperties": False,
 }
 # One bracket may group S-prefixed tokens with commas or semicolons, e.g. [S1, S2].
@@ -190,6 +198,89 @@ def _validated_answer(
         raise GenerationValidationError("Generation returned unsafe public output", code="private_output") from None
 
 
+def _structured_request(
+    config: AppConfig,
+    client: _Client | None,
+    rendered: str,
+    *,
+    name: str,
+    schema: dict[str, object],
+    label: str,
+) -> _Response:
+    """Send one strict-schema Responses request; injected clients stay caller-owned."""
+    owned = client is None
+    if owned:
+        try:
+            from openai import OpenAI
+
+            # The SDK client provides the responses.create/close subset this module uses;
+            # its overloaded create() signature is wider than the local protocol.
+            client = cast(_Client, OpenAI(api_key=config.openai_api_key, max_retries=0))
+        except Exception:
+            raise GenerationError(
+                f"Unable to initialize the {label.lower()} provider", code="provider_initialization"
+            ) from None
+    assert client is not None
+    try:
+        return client.responses.create(
+            model=config.generation_model,
+            input=rendered,
+            store=False,
+            text={"format": {"type": "json_schema", "name": name, "strict": True, "schema": schema}},
+        )
+    except Exception as exc:
+        # SDK status_code is useful; message/body/code/param can contain private data.
+        status = getattr(exc, "status_code", None)
+        detail = f" (HTTP {status})" if type(status) is int and 400 <= status <= 599 else ""
+        raise GenerationError(f"{label} provider request failed{detail}", code="provider_request") from None
+    finally:
+        if owned:
+            # Cleanup failures must not disclose provider state or cause retries.
+            with contextlib.suppress(Exception):
+                client.close()
+
+
+def _parse_rewrite(response: _Response, config: AppConfig) -> str:
+    try:
+        if response.status != "completed" or not isinstance(response.output_text, str):
+            raise ValueError("Incomplete response")
+        payload = json.loads(response.output_text, object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
+        if not isinstance(payload, dict) or set(payload) != {"standalone_question"}:
+            raise ValueError("Invalid fields")
+        question = validate_query(payload["standalone_question"])
+        if any(key and key in question for key in (config.openai_api_key, config.cohere_api_key)):
+            raise ValueError("Private output")
+    except (ValueError, TypeError, InvalidQuestionError):
+        # Never echo the response: it can contain private conversation text.
+        raise GenerationValidationError(
+            "Follow-up rewrite returned an invalid question", code="rewrite_output"
+        ) from None
+    return question
+
+
+def rewrite_question(
+    question: str,
+    history: Sequence[ConversationTurn],
+    config: AppConfig,
+    *,
+    client: _Client | None = None,
+) -> str:
+    """Restate a follow-up as a standalone question, using one structured request.
+
+    Without earlier turns the question is returned unchanged and nothing is sent.
+    The same opt-in, model and key as answer generation apply.
+    """
+    question = validate_query(question)
+    if not history:
+        return question
+    _validate_config(config, client)
+    rendered = render_rewrite_prompt(question, history)
+    response = _structured_request(
+        config, client, rendered, name="standalone_question", schema=_REWRITE_SCHEMA, label="Follow-up rewrite"
+    )
+    return _parse_rewrite(response, config)
+
+
 def generate_answer(
     prompt_context: PromptContext,
     config: AppConfig,
@@ -209,34 +300,7 @@ def generate_answer(
         )
     _validate_config(config, client)
     rendered = render_reading_prompt(prompt_context)
-    owned = client is None
-    if owned:
-        try:
-            from openai import OpenAI
-
-            # The SDK client provides the responses.create/close subset this module uses;
-            # its overloaded create() signature is wider than the local protocol.
-            client = cast(_Client, OpenAI(api_key=config.openai_api_key, max_retries=0))
-        except Exception:
-            raise GenerationError(
-                "Unable to initialize the generation provider", code="provider_initialization"
-            ) from None
-    assert client is not None
-    try:
-        response = client.responses.create(
-            model=config.generation_model,
-            input=rendered,
-            store=False,
-            text={"format": {"type": "json_schema", "name": "human_design_answer", "strict": True, "schema": _SCHEMA}},
-        )
-    except Exception as exc:
-        # SDK status_code is useful; message/body/code/param can contain private data.
-        status = getattr(exc, "status_code", None)
-        detail = f" (HTTP {status})" if type(status) is int and 400 <= status <= 599 else ""
-        raise GenerationError(f"Generation provider request failed{detail}", code="provider_request") from None
-    finally:
-        if owned:
-            # Cleanup failures must not disclose provider state or cause retries.
-            with contextlib.suppress(Exception):
-                client.close()
+    response = _structured_request(
+        config, client, rendered, name="human_design_answer", schema=_SCHEMA, label="Generation"
+    )
     return _validated_answer(_parse_response(response), prompt_context, config, rendered)
