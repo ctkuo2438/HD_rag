@@ -28,6 +28,10 @@ Scoring conventions:
   Only explicit null activations and explicit empty collections can earn
   null-match or empty-set credit. Malformed supplied fields raise ValueError
   even when their metric family is disabled.
+- Golden labels get the same value checks as predictions: activations,
+  Gates, Channels and Centers must be canonical. Golden basic_info values
+  must be null (unlabeled) or a value the interpreter can derive, so a typo
+  in a label raises instead of counting as a model miss.
 - Gates are compared as ints ("34" == 34) and channels in canonical
   direction ("60-3" == "3-60"), so label formatting cannot silently zero
   a score.
@@ -41,10 +45,18 @@ Scoring conventions:
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
-from human_design.vision.constants import ALL_CHANNELS, CANONICAL_CENTERS, PLANETARY_FIELDS
+from human_design.vision.constants import (
+    ALL_CHANNELS,
+    CANONICAL_CENTERS,
+    DEFINITION_LABELS,
+    DERIVABLE_AUTHORITIES,
+    PLANETARY_FIELDS,
+    TYPE_LIFE_FIELDS,
+)
 from human_design.vision.models import ValidationCode, warning_defaults
 
 BASIC_INFO_FIELDS: tuple[str, ...] = (
@@ -60,6 +72,18 @@ BASIC_INFO_FIELDS: tuple[str, ...] = (
 _REVERSED_TO_CANONICAL = {"-".join(reversed(channel.split("-"))): channel for channel in ALL_CHANNELS}
 
 _KNOWN_WARNING_CODES = frozenset(code.value for code in ValidationCode)
+
+# Values the interpreter can derive for each golden basic_info field except profile.
+_BASIC_INFO_VALUES: dict[str, frozenset[str]] = {
+    "type": frozenset(TYPE_LIFE_FIELDS),
+    "strategy": frozenset(fields[0] for fields in TYPE_LIFE_FIELDS.values()),
+    "not_self_theme": frozenset(fields[1] for fields in TYPE_LIFE_FIELDS.values()),
+    "signature": frozenset(fields[2] for fields in TYPE_LIFE_FIELDS.values()),
+    "definition": frozenset(DEFINITION_LABELS),
+    # A perfect extraction of a chart whose Authority the rules cannot derive reads "Needs Review".
+    "authority": frozenset({*DERIVABLE_AUTHORITIES, "Needs Review"}),
+}
+_PROFILE = re.compile(r"[1-6]/[1-6]")
 
 
 @dataclass(frozen=True)
@@ -86,10 +110,11 @@ class EvaluationSummary:
 
 
 def validate_evaluation_scope(golden: Mapping[str, object]) -> tuple[bool, bool]:
-    """Validate golden scope/eligibility and return the raw and derived flags.
+    """Validate a golden case and return its raw and derived scope flags.
 
-    Shared by the file loader and evaluator. Source completeness and ranges
-    are checked here; manual verification remains the label author's duty.
+    Shared by the file loader and evaluator. Every supplied label value is
+    checked, whether or not its metric family is enabled; whether the values
+    match the image remains the label author's duty.
     """
     scope = _require_label_fields(
         golden.get("evaluation_scope"),
@@ -102,53 +127,77 @@ def validate_evaluation_scope(golden: Mapping[str, object]) -> tuple[bool, bool]
     include_raw = scope["include_raw_visual_metrics"] is True
     include_derived = scope["include_derived_metrics"] is True
 
-    raw_collections = (*(field for _, field, _ in _VISUAL_SET_SPECS), "uncertain_items")
-    raw = _require_label_fields(
-        golden.get("expected_raw_labels"),
-        {"personality", "design", *raw_collections},
-        "expected_raw_labels",
-    )
-    for column_name in ("personality", "design"):
-        column = _require_label_fields(
-            raw[column_name],
-            PLANETARY_FIELDS,
-            f"expected_raw_labels.{column_name}",
-        )
-        if include_derived:
-            for field_name, value in column.items():
-                activation = _activation(value)
-                if activation is None or not (1 <= activation[0] <= 64 and 1 <= activation[1] <= 6):
-                    raise ValueError(
-                        f"expected_raw_labels.{column_name}.{field_name} must be a valid "
-                        "non-null activation when include_derived_metrics is true"
-                    )
-    for field in raw_collections:
-        if not isinstance(raw[field], list):
-            raise ValueError(f"expected_raw_labels.{field} must be a list")
-
+    _validate_raw_labels(golden.get("expected_raw_labels"), include_derived=include_derived)
     if "expected_derived_labels" not in golden:
         raise ValueError("expected_derived_labels is required")
     derived = golden["expected_derived_labels"]
     if include_derived:
-        if not isinstance(derived, Mapping):
-            raise ValueError("expected_derived_labels must be an object when include_derived_metrics is true")
-        derived_collections = tuple(field for _, field, _ in _DERIVED_SET_SPECS)
-        _require_label_fields(
-            derived,
-            {"basic_info", *derived_collections},
-            "expected_derived_labels",
-        )
-        _require_label_fields(
-            derived["basic_info"],
-            BASIC_INFO_FIELDS,
-            "expected_derived_labels.basic_info",
-        )
-        for field in derived_collections:
-            if not isinstance(derived[field], list):
-                raise ValueError(f"expected_derived_labels.{field} must be a list")
+        _validate_derived_labels(derived)
     elif derived is not None:
         raise ValueError("expected_derived_labels must be null when include_derived_metrics is false")
+    _validate_expected_validation(golden.get("expected_validation_result"))
     return include_raw, include_derived
+
+
+def _validate_raw_labels(value: object, *, include_derived: bool) -> None:
+    raw_collections = (*(field for _, field, _ in _VISUAL_SET_SPECS), "uncertain_items")
+    raw = _require_label_fields(value, {"personality", "design", *raw_collections}, "expected_raw_labels")
+    for column_name in ("personality", "design"):
+        column = _require_label_fields(raw[column_name], PLANETARY_FIELDS, f"expected_raw_labels.{column_name}")
+        for field_name, activation in column.items():
+            if activation is None and not include_derived:
+                continue  # raw-only labels mark unreadable activations as null
+            if not _valid_activation(activation):
+                requirement = (
+                    "a valid non-null activation when include_derived_metrics is true"
+                    if include_derived
+                    else "null or a valid activation"
+                )
+                raise ValueError(
+                    f"expected_raw_labels.{column_name}.{field_name} must be {requirement} "
+                    "(a Gate.Line string or gate/line object, gate 1-64, line 1-6)"
+                )
+    for field in raw_collections:
+        if not isinstance(raw[field], list):
+            raise ValueError(f"expected_raw_labels.{field} must be a list")
+    _validate_sets(raw, _VISUAL_SET_SPECS, "expected_raw_labels")
+
+
+def _validate_derived_labels(value: object) -> None:
+    if not isinstance(value, Mapping):
+        raise ValueError("expected_derived_labels must be an object when include_derived_metrics is true")
+    derived_collections = tuple(field for _, field, _ in _DERIVED_SET_SPECS)
+    _require_label_fields(value, {"basic_info", *derived_collections}, "expected_derived_labels")
+    basic_info = _require_label_fields(value["basic_info"], BASIC_INFO_FIELDS, "expected_derived_labels.basic_info")
+    for field in derived_collections:
+        if not isinstance(value[field], list):
+            raise ValueError(f"expected_derived_labels.{field} must be a list")
+    _validate_sets(value, _DERIVED_SET_SPECS, "expected_derived_labels")
+    for field_name, label in basic_info.items():
+        if label is None:
+            continue  # unlabeled: not scored
+        if field_name == "profile":
+            if isinstance(label, str) and _PROFILE.fullmatch(label):
+                continue
+            requirement = "a Profile such as 4/6 (lines 1-6)"
+        else:
+            allowed = _BASIC_INFO_VALUES[field_name]
+            if isinstance(label, str) and label in allowed:
+                continue
+            requirement = "one of: " + ", ".join(sorted(allowed))
+        raise ValueError(f"expected_derived_labels.basic_info.{field_name} must be null or {requirement}")
+
+
+def _validate_expected_validation(value: object) -> None:
+    expected = _require_label_fields(value, {"is_valid", "warnings"}, "expected_validation_result")
+    if type(expected["is_valid"]) is not bool:
+        raise ValueError("expected_validation_result.is_valid must be a bool")
+    if not isinstance(expected["warnings"], list):
+        raise ValueError("expected_validation_result.warnings must be a list")
+    try:
+        warning_codes(expected["warnings"])
+    except ValueError as exc:
+        raise ValueError(f"expected_validation_result.{exc}") from exc
 
 
 def validate_prediction(prediction: Mapping[str, object]) -> None:
@@ -161,16 +210,15 @@ def validate_prediction(prediction: Mapping[str, object]) -> None:
         for field_name in PLANETARY_FIELDS:
             if field_name not in column or column[field_name] is None:
                 continue
-            activation = _activation(column[field_name])
-            if activation is None or not (1 <= activation[0] <= 64 and 1 <= activation[1] <= 6):
+            if not _valid_activation(column[field_name]):
                 raise ValueError(
                     f"raw_vision.{column_name}.{field_name} must be null or a valid "
                     "Gate.Line string or gate/line object (gate 1-64, line 1-6)"
                 )
-    _validate_prediction_sets(raw, _VISUAL_SET_SPECS, "raw_vision")
+    _validate_sets(raw, _VISUAL_SET_SPECS, "raw_vision")
 
     derived = _prediction_mapping(prediction, "derived_chart_data", "prediction")
-    _validate_prediction_sets(derived, _DERIVED_SET_SPECS, "derived_chart_data")
+    _validate_sets(derived, _DERIVED_SET_SPECS, "derived_chart_data")
     basic_info = _prediction_mapping(derived, "basic_info", "derived_chart_data")
     for field_name in BASIC_INFO_FIELDS:
         if field_name in basic_info and not isinstance(basic_info[field_name], str):
@@ -212,32 +260,24 @@ def evaluate_bodygraph_prediction(
         metrics.update(_labeled_set_metrics(expected_derived, predicted_derived, _DERIVED_SET_SPECS))
         metrics.update(_basic_info_metrics(expected_derived, predicted_derived))
 
-    expected_validation = _mapping(golden.get("expected_validation_result"))
+    # validate_evaluation_scope requires a bool is_valid and a list of known warning codes.
+    expected_validation = _mapping(golden["expected_validation_result"])
     predicted_validation = _prediction_mapping(prediction, "validation_result", "prediction")
-    if isinstance(expected_validation.get("is_valid"), bool):
-        metrics["validation_is_valid_exact_match"] = (
-            1.0
-            if "is_valid" in predicted_validation
-            and predicted_validation["is_valid"] is expected_validation["is_valid"]
-            else 0.0
+    metrics["validation_is_valid_exact_match"] = (
+        1.0
+        if "is_valid" in predicted_validation and predicted_validation["is_valid"] is expected_validation["is_valid"]
+        else 0.0
+    )
+    if "warnings" not in predicted_validation:
+        metrics.update(dict.fromkeys(("warning_code_precision", "warning_code_recall", "warning_code_f1"), 0.0))
+    else:
+        metrics.update(
+            warning_code_metrics(
+                _tuple(expected_validation["warnings"]),
+                # validate_prediction already requires a list or tuple here.
+                _tuple(predicted_validation["warnings"]),
+            )
         )
-    if "warnings" in expected_validation:
-        warning_codes(_tuple(expected_validation["warnings"]))
-        if "warnings" not in predicted_validation:
-            metrics.update(
-                dict.fromkeys(
-                    ("warning_code_precision", "warning_code_recall", "warning_code_f1"),
-                    0.0,
-                )
-            )
-        else:
-            metrics.update(
-                warning_code_metrics(
-                    _tuple(expected_validation["warnings"]),
-                    # validate_prediction already requires a list or tuple here.
-                    _tuple(predicted_validation["warnings"]),
-                )
-            )
 
     return EvaluationCaseResult(
         case_id=case_id,
@@ -366,6 +406,11 @@ def _activation_counts(
     return matches, eligible, respected, nulls
 
 
+def _valid_activation(value: object) -> bool:
+    activation = _activation(value)
+    return activation is not None and 1 <= activation[0] <= 64 and 1 <= activation[1] <= 6
+
+
 def _activation(value: object) -> tuple[int, int] | None:
     """Coerce '61.4' or {'gate': 61, 'line': 4} to (61, 4); else None."""
     if isinstance(value, str):
@@ -440,7 +485,8 @@ _DERIVED_SET_SPECS = (
 )
 
 
-def _validate_prediction_sets(source: Mapping[str, object], specs: tuple, label: str) -> None:
+def _validate_sets(source: Mapping[str, object], specs: tuple, label: str) -> None:
+    """Require canonical Gates, Channels or Centers in each supplied collection."""
     for _, field_name, normalize in specs:
         if field_name not in source:
             continue

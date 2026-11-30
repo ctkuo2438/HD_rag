@@ -8,7 +8,7 @@ import json
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from human_design.vision.evaluation import (
     EvaluationCaseResult,
@@ -16,7 +16,6 @@ from human_design.vision.evaluation import (
     evaluate_bodygraph_predictions,
     validate_evaluation_scope,
     validate_prediction,
-    warning_codes,
 )
 
 
@@ -226,28 +225,15 @@ def _validate_golden_case(
         validate_evaluation_scope(case)
     except ValueError as exc:
         raise ValueError(f"golden labels cases[{index}]: {exc}") from exc
-    validation_result = _require_mapping(
-        case["expected_validation_result"],
-        f"golden labels cases[{index}].expected_validation_result",
-    )
-    _require_exact_keys(
-        validation_result,
-        {"is_valid", "warnings"},
-        f"golden labels cases[{index}].expected_validation_result",
-    )
-    if not isinstance(validation_result["is_valid"], bool):
-        raise ValueError(f"golden labels cases[{index}].expected_validation_result.is_valid must be a bool")
-    warnings = validation_result["warnings"]
-    if not isinstance(warnings, list):
-        raise ValueError(f"golden labels cases[{index}].expected_validation_result.warnings must be a list")
-    # A golden warning may be a bare code string ("MISSING_ACTIVATION") or a
-    # full warning object. Validate codes and canonical metadata at load time.
-    for warning_index, warning_value in enumerate(warnings):
+    # validate_evaluation_scope checked is_valid, the warnings list and its codes.
+    # A golden warning may be a bare code string ("MISSING_ACTIVATION"); the file
+    # format requires a warning object to carry every warning field.
+    validation_result = cast(Mapping[str, list[object]], case["expected_validation_result"])
+    for warning_index, warning_value in enumerate(validation_result["warnings"]):
         label = f"golden labels cases[{index}].expected_validation_result.warnings[{warning_index}]"
         if not isinstance(warning_value, str):
             warning = _require_mapping(warning_value, label)
             _require_exact_keys(warning, _WARNING_FIELDS, label)
-    warning_codes(warnings)
     return case_id, case
 
 

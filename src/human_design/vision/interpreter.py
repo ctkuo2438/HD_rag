@@ -9,8 +9,10 @@ from human_design.vision.constants import (
     ALL_CHANNELS,
     CANONICAL_CENTERS,
     CHANNEL_TO_CENTERS,
+    DEFINITION_LABELS,
     MOTOR_CENTERS,
     PLANETARY_FIELDS,
+    TYPE_LIFE_FIELDS,
 )
 from human_design.vision.models import (
     Activation,
@@ -23,14 +25,6 @@ from human_design.vision.models import (
     warning_defaults,
 )
 
-
-_TYPE_TO_LIFE_FIELDS: dict[str, tuple[str, str, str]] = {
-    "Generator": ("To Respond", "Frustration", "Satisfaction"),
-    "Manifesting Generator": ("To Respond", "Frustration", "Satisfaction"),
-    "Projector": ("Wait for the Invitation", "Bitterness", "Success"),
-    "Manifestor": ("To Inform", "Anger", "Peace"),
-    "Reflector": ("Wait a Lunar Cycle", "Disappointment", "Surprise"),
-}
 
 _SELF_PROJECTED_CHANNELS = frozenset({"1-8", "7-31", "10-20", "13-33"})
 
@@ -69,7 +63,7 @@ def interpret_bodygraph(raw_vision: RawVisionExtraction) -> BodyGraphInterpretat
         defined_centers,
         active_channels,
     )
-    strategy, not_self_theme, signature = _TYPE_TO_LIFE_FIELDS[chart_type]
+    strategy, not_self_theme, signature = TYPE_LIFE_FIELDS[chart_type]
 
     basic_info = DerivedBasicInfo(
         type=chart_type,
@@ -165,17 +159,8 @@ def _derive_profile(raw_vision: RawVisionExtraction) -> str:
 
 
 def _derive_definition(center_graph: _CenterGraph) -> str:
-    if not center_graph:
-        return "No Definition"
-
     component_count = len(_connected_components(center_graph))
-    if component_count == 1:
-        return "Single Definition"
-    if component_count == 2:
-        return "Split Definition"
-    if component_count == 3:
-        return "Triple Split Definition"
-    return "Quadruple Split Definition"
+    return DEFINITION_LABELS[min(component_count, len(DEFINITION_LABELS) - 1)]
 
 
 def _connected_components(graph: _CenterGraph) -> tuple[tuple[str, ...], ...]:

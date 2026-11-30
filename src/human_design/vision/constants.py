@@ -133,6 +133,36 @@ CHANNEL_TO_CENTERS: dict[str, tuple[str, str]] = {
 
 MOTOR_CENTERS: frozenset[str] = frozenset({"Root", "Sacral", "Solar Plexus", "Ego"})
 
+# Strategy, not-self theme and signature for each Type.
+TYPE_LIFE_FIELDS: dict[str, tuple[str, str, str]] = {
+    "Generator": ("To Respond", "Frustration", "Satisfaction"),
+    "Manifesting Generator": ("To Respond", "Frustration", "Satisfaction"),
+    "Projector": ("Wait for the Invitation", "Bitterness", "Success"),
+    "Manifestor": ("To Inform", "Anger", "Peace"),
+    "Reflector": ("Wait a Lunar Cycle", "Disappointment", "Surprise"),
+}
+
+# Definition label indexed by the number of connected groups of defined Centers;
+# four or more groups share the last label.
+DEFINITION_LABELS: tuple[str, ...] = (
+    "No Definition",
+    "Single Definition",
+    "Split Definition",
+    "Triple Split Definition",
+    "Quadruple Split Definition",
+)
+
+# Authorities the rules derive. Any other chart gets the "Needs Review" placeholder.
+DERIVABLE_AUTHORITIES: tuple[str, ...] = (
+    "Lunar",
+    "Emotional",
+    "Sacral",
+    "Splenic",
+    "Ego",
+    "Ego-Projected",
+    "Self-Projected",
+)
+
 # Derived basic-info placeholders meaning the rules could not determine the value.
 UNRESOLVED_BASIC_INFO_VALUES: frozenset[str] = frozenset({"Needs Review", "Unknown"})
 
@@ -141,7 +171,10 @@ __all__ = [
     "CANONICAL_CENTERS",
     "CENTER_ALIASES",
     "CHANNEL_TO_CENTERS",
+    "DEFINITION_LABELS",
+    "DERIVABLE_AUTHORITIES",
     "MOTOR_CENTERS",
     "PLANETARY_FIELDS",
+    "TYPE_LIFE_FIELDS",
     "UNRESOLVED_BASIC_INFO_VALUES",
 ]

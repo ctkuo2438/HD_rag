@@ -161,7 +161,7 @@ uv run python scripts/extract_bodygraph.py \
 
 `scripts/evaluate_bodygraph_extraction.py` compares saved predictions with manually verified labels for the same chart/case ID without calling Vision. Golden labels use `phase2_golden_labels_v2`; wrapped predictions use `phase2_predictions_v1`. [golden_labels.example.json](../data/bodygraph_samples/golden_labels.example.json) is synthetic, not ground truth for private charts. Keep private images, labels and predictions in the ignored `data/bodygraph_samples/` directories.
 
-Chart evaluation reports activation exact matches, set precision/recall/F1, basic-info matches and warning metrics. Missing applicable predictions count as failures; malformed data fails validation. Optional aggregate thresholds can fail evaluation.
+Chart evaluation reports activation exact matches, set precision/recall/F1, basic-info matches and warning metrics. Missing applicable predictions count as failures; malformed data fails validation. Golden labels get the same value checks as predictions, so a typo in a label raises an error naming the field instead of counting as a model miss. Golden basic-info values must be null (unlabeled) or a value the interpreter can derive, including `Needs Review` for an Authority the rules cannot determine. Optional aggregate thresholds can fail evaluation.
 
 `scripts/evaluate_hybrid_retrieval.py` independently reports dense-only, BM25-only and RRF metrics: Hit@5, MRR@20, exact entity hits and expected source/page hits. It reloads indexes without rebuilding them. Aggregate thresholds determine exit status; unlabeled metrics are excluded. Real dense evaluation requires the embeddings opt-in and incurs cost.
 

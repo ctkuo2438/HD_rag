@@ -1,11 +1,15 @@
+import ast
+import inspect
 from dataclasses import is_dataclass
 
 import pytest
 
+from human_design.vision import interpreter
 from human_design.vision.constants import (
     ALL_CHANNELS,
     CANONICAL_CENTERS,
     CHANNEL_TO_CENTERS,
+    DERIVABLE_AUTHORITIES,
 )
 from human_design.vision.interpreter import (
     BodyGraphInterpretationResult,
@@ -455,6 +459,17 @@ def test_definition_groups_match_the_definition_count_in_canonical_order() -> No
         groups = derive_definition_groups(chart.active_channels)
         assert chart.basic_info.definition == labels[len(groups)]
         assert sorted(c for group in groups for c in group) == sorted(chart.defined_centers)
+
+
+def test_every_authority_the_rules_return_is_in_the_shared_vocabulary() -> None:
+    # Golden-label validation accepts exactly these values, so a new Authority must be added there too.
+    tree = ast.parse(inspect.getsource(interpreter._derive_authority))
+    returned = {
+        node.value.elts[0].value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Return) and isinstance(node.value, ast.Tuple)
+    }
+    assert returned == {*DERIVABLE_AUTHORITIES, "Needs Review"}
 
 
 def test_unsupported_authority_returns_needs_review_warning() -> None:

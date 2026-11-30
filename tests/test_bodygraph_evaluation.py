@@ -380,6 +380,121 @@ def test_scope_validation_is_enforced_at_every_entrypoint(tmp_path, entrypoint, 
             )
 
 
+def _set_raw(field: str, value: object):
+    return lambda golden: golden["expected_raw_labels"].__setitem__(field, value)
+
+
+def _set_derived(field: str, value: object):
+    return lambda golden: golden["expected_derived_labels"].__setitem__(field, value)
+
+
+def _set_basic_info(field: str, value: object):
+    return lambda golden: golden["expected_derived_labels"]["basic_info"].__setitem__(field, value)
+
+
+def _set_activation(column: str, planet: str, value: object):
+    return lambda golden: golden["expected_raw_labels"][column].__setitem__(planet, value)
+
+
+# Each typo used to be scored as a model miss (or, for True == 1, a hit) instead of failing.
+@pytest.mark.parametrize("entrypoint", ["loader", "evaluator"])
+@pytest.mark.parametrize(
+    ("include_derived", "edit", "expected_error"),
+    [
+        (True, _set_raw("visually_defined_centers", ["G Center", "Sacral", "Root"]), "visually_defined_centers\\[0\\]"),
+        (True, _set_raw("visually_defined_centers", ["g", "Sacral", "Root"]), "visually_defined_centers\\[0\\]"),
+        (True, _set_raw("visually_active_gates", [True, 3, 10]), "visually_active_gates\\[0\\]"),
+        (True, _set_raw("visible_colored_channels", ["3 - 60", "10-34"]), "visible_colored_channels\\[0\\]"),
+        (True, _set_derived("active_gates", [1, 3, 10, 32, 34, 60, 61, 62, 99]), "active_gates\\[8\\]"),
+        (True, _set_derived("active_channels", ["3-61"]), "active_channels\\[0\\]"),
+        (True, _set_derived("defined_centers", ["G", "sacral", "Root"]), "defined_centers\\[1\\]"),
+        (True, _set_basic_info("type", "generator"), "basic_info.type"),
+        (True, _set_basic_info("authority", "Sacral Authority"), "basic_info.authority"),
+        (True, _set_basic_info("definition", "Single"), "basic_info.definition"),
+        (True, _set_basic_info("strategy", "Respond"), "basic_info.strategy"),
+        (True, _set_basic_info("profile", 46), "basic_info.profile"),
+        (True, _set_basic_info("profile", "4/7"), "basic_info.profile"),
+        (False, _set_activation("personality", "moon", "10-3"), "personality.moon"),
+        (False, _set_activation("design", "sun", "99.9"), "design.sun"),
+        (False, _set_raw("visible_colored_channels", ["3 - 60"]), "visible_colored_channels\\[0\\]"),
+    ],
+)
+def test_malformed_golden_label_values_fail_instead_of_skewing_scores(
+    tmp_path, entrypoint, include_derived, edit, expected_error
+) -> None:
+    # Raw metrics are off: supplied labels are checked even when their metric family is disabled.
+    golden = _golden_case(include_derived_metrics=include_derived, include_raw_visual_metrics=False)
+    edit(golden)
+
+    with pytest.raises(ValueError, match=expected_error):
+        if entrypoint == "loader":
+            _script_module()._load_golden_cases(_write_golden_file(tmp_path, [golden]))
+        else:
+            _metric_module().evaluate_bodygraph_prediction(case_id="case_001", golden=golden, prediction=_prediction())
+
+
+def test_golden_labels_accept_every_value_the_prediction_side_accepts() -> None:
+    golden = _golden_case()
+    raw = golden["expected_raw_labels"]
+    raw["personality"]["sun"] = {"gate": 61, "line": 4}
+    raw["visually_active_gates"] = [str(gate) for gate in raw["visually_active_gates"]]
+    raw["visible_colored_channels"] = ["60-3", "34-10"]
+    golden["expected_derived_labels"]["basic_info"]["signature"] = None  # unlabeled
+
+    metrics = (
+        _metric_module()
+        .evaluate_bodygraph_prediction(case_id="case_001", golden=golden, prediction=_prediction())
+        .metrics
+    )
+
+    assert metrics["activation_exact_match_rate"] == 1.0
+    assert metrics["visually_active_gate_f1"] == 1.0
+    assert metrics["visible_channel_f1"] == 1.0
+    assert "signature_exact_match" not in metrics
+
+
+def test_needs_review_is_a_valid_golden_authority() -> None:
+    # A perfect extraction of a chart whose Authority the rules cannot derive reads "Needs Review".
+    golden = _golden_case()
+    golden["expected_derived_labels"]["basic_info"]["authority"] = "Needs Review"
+    prediction = _prediction()
+    prediction["derived_chart_data"]["basic_info"] = {**_basic_info(), "authority": "Needs Review"}
+
+    metrics = _metric_module().evaluate_bodygraph_prediction(case_id="case_001", golden=golden, prediction=prediction)
+
+    assert metrics.metrics["authority_exact_match"] == 1.0
+
+
+@pytest.mark.parametrize("entrypoint", ["evaluator", "batch_evaluator"])
+@pytest.mark.parametrize(
+    ("expected_validation_result", "expected_error"),
+    [
+        ({"is_valid": False, "warnings": "MISSING_ACTIVATION"}, "warnings must be a list"),
+        ({"is_valid": False, "warnings": {"code": "MISSING_ACTIVATION"}}, "warnings must be a list"),
+        ({"is_valid": "false", "warnings": []}, "is_valid must be a bool"),
+        ({"is_valid": True, "warnings": ["NOT_A_CODE"]}, "expected_validation_result.warnings\\[0\\]"),
+        ({"warnings": []}, "expected_validation_result must contain exactly"),
+        (None, "expected_validation_result must be an object"),
+    ],
+)
+def test_library_rejects_malformed_expected_validation_results(
+    entrypoint, expected_validation_result, expected_error
+) -> None:
+    # These used to be skipped or read as "no warnings expected", inflating warning scores.
+    golden = _golden_case()
+    golden["expected_validation_result"] = expected_validation_result
+
+    with pytest.raises(ValueError, match=expected_error):
+        if entrypoint == "evaluator":
+            _metric_module().evaluate_bodygraph_prediction(case_id="case_001", golden=golden, prediction=_prediction())
+        else:
+            _metric_module().evaluate_bodygraph_predictions(
+                golden_cases=[golden],
+                predictions={"case_001": _prediction()},
+                thresholds={"warning_code_f1": 1.0},
+            )
+
+
 def test_example_golden_labels_load_as_json() -> None:
     data = _load_golden_labels()
 
@@ -1674,9 +1789,10 @@ def test_unknown_warning_codes_are_redacted_in_cli_errors(
     )
 
     output = capsys.readouterr()
+    location = "golden labels cases[0]: expected_validation_result." if side == "golden" else ""
     assert status == 2
     assert output.out == ""
-    assert output.err == "Invalid evaluation input: warnings[0] has unknown warning code\n"
+    assert output.err == f"Invalid evaluation input: {location}warnings[0] has unknown warning code\n"
     assert marker not in output.err
 
 
