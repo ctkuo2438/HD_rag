@@ -20,6 +20,7 @@ from human_design.reading.models import (
 )
 from human_design.reading.prompt import build_source_citations, render_reading_prompt, render_rewrite_prompt
 from human_design.reading.query_builder import InvalidQuestionError, validate_query
+from human_design.tracing import record_usage
 
 
 class GenerationError(ValueError):
@@ -222,7 +223,7 @@ def _structured_request(
             ) from None
     assert client is not None
     try:
-        return client.responses.create(
+        response = client.responses.create(
             model=config.generation_model,
             input=rendered,
             store=False,
@@ -238,6 +239,9 @@ def _structured_request(
             # Cleanup failures must not disclose provider state or cause retries.
             with contextlib.suppress(Exception):
                 client.close()
+    # Recorded before parsing: an incomplete or invalid response is billed too.
+    record_usage(config.generation_model, getattr(response, "usage", None))
+    return response
 
 
 def _parse_rewrite(response: _Response, config: AppConfig) -> str:

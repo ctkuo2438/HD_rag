@@ -38,6 +38,7 @@ The browser checks are opt-in, because they need Chrome or Chromium on macOS or 
 | F15 | Conversation history | Reload the page or pick a conversation in the sidebar | Saved questions and answers reappear; other browsers see none of them; deleting removes the answers and charts no other conversation uses | smoke: web, browser; `test_web_app.py`, `test_conversations.py` |
 | F16 | Follow-up questions | Ask "What does that mean?" after an answer | The follow-up is retrieved and scoped as a standalone question shown as "Answered as"; recent turns reach the prompt as untrusted context without old citation IDs | smoke: web, browser; `test_conversation_memory.py`, `test_web_app.py` |
 | F17 | Saved chart panel | Click the chart name in the top bar | The panel lists the facts answers can use: basics, Definition groups, Channels, Centers, Gates and activations; values the rules could not derive are left out | smoke: web, browser; `test_web_app.py` |
+| F18 | Answer time and tokens | Ask any question | Below the answer, its time and OpenAI input plus output tokens, the same after reopening; nothing for `needs_focus` | smoke: web, browser; `test_web_app.py`, `test_tracing.py` |
 
 ## Not covered offline
 

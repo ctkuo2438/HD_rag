@@ -28,6 +28,7 @@ from human_design.reading.models import (
 )
 from human_design.reading.prompt import build_prompt_context
 from human_design.reading.query_builder import InvalidQuestionError, build_retrieval_queries, validate_query
+from human_design.tracing import stage
 from human_design.vision.config import load_vision_config
 from human_design.vision.models import BodyGraphExtractionResult
 from human_design.vision.pipeline import extract_bodygraph
@@ -75,7 +76,8 @@ def _extract_chart(image_path: Path) -> BodyGraphExtractionResult:
     try:
         # Phase 2 already composes extraction/parser/interpreter/validation and
         # explicitly constructs BodyGraphExtractionResult. Reuse that flow intact.
-        return extract_bodygraph(image_path=image_path, config=config)
+        with stage("chart_extraction"):
+            return extract_bodygraph(image_path=image_path, config=config)
     except Exception:
         raise ReadingPipelineError("BodyGraph extraction failed; check the image and Vision configuration") from None
 
@@ -135,7 +137,8 @@ class ReadingPipeline:
             result = _extract_chart(request.bodygraph_image)
         else:
             try:
-                result = self.extractor(request.bodygraph_image)
+                with stage("chart_extraction"):
+                    result = self.extractor(request.bodygraph_image)
             except Exception:
                 raise ReadingPipelineError("BodyGraph extraction failed") from None
         if not isinstance(result, BodyGraphExtractionResult):
@@ -165,15 +168,16 @@ class ReadingPipeline:
             return self.dense_retriever, self.sparse_retriever
         require_real_embeddings(config)
         try:
-            manifest = load_manifest(config.index_dir / "manifest.json")
-            nodes = load_nodes(config.index_dir / "nodes.jsonl", manifest)
-            sparse = load_bm25_retriever(config.index_dir / "bm25", manifest.ingestion_id)
-            if sparse.chunk_ids != tuple(node.node_id for node in nodes):
-                raise HybridIndexError("BM25 canonical IDs do not match")
-            dense = load_dense_retriever(config)
-            if dense.ingestion_id != manifest.ingestion_id:
-                raise HybridIndexError("Dense identity does not match")
-            return dense, sparse
+            with stage("index_load"):
+                manifest = load_manifest(config.index_dir / "manifest.json")
+                nodes = load_nodes(config.index_dir / "nodes.jsonl", manifest)
+                sparse = load_bm25_retriever(config.index_dir / "bm25", manifest.ingestion_id)
+                if sparse.chunk_ids != tuple(node.node_id for node in nodes):
+                    raise HybridIndexError("BM25 canonical IDs do not match")
+                dense = load_dense_retriever(config)
+                if dense.ingestion_id != manifest.ingestion_id:
+                    raise HybridIndexError("Dense identity does not match")
+                return dense, sparse
         except Exception:
             raise HybridIndexError(
                 "Cannot load matching Phase 3 indexes; check HD_RAG_INDEX_DIR and rebuild the hybrid index"
@@ -183,7 +187,8 @@ class ReadingPipeline:
         """Restate a follow-up as a standalone question; safe errors only."""
         rewriter = self.rewriter if self.rewriter is not None else rewrite_question
         try:
-            return validate_query(rewriter(query, turns, config))
+            with stage("rewrite"):
+                return validate_query(rewriter(query, turns, config))
         except GenerationError as exc:
             raise ReadingPipelineError(f"Follow-up rewrite failed [{exc.code}]: {exc}") from None
         except InvalidQuestionError:
@@ -221,8 +226,10 @@ class ReadingPipeline:
         if not result.candidates:
             return _insufficient_evidence()
         try:
-            reranker = self.reranker if self.reranker is not None else create_reranker(config)
-            final = reranker.rerank(request.dense_query, result.candidates, config.final_top_k)[: config.final_top_k]
+            with stage("rerank"):
+                reranker = self.reranker if self.reranker is not None else create_reranker(config)
+                final = reranker.rerank(request.dense_query, result.candidates, config.final_top_k)
+            final = final[: config.final_top_k]
         except Exception:
             raise ReadingPipelineError(
                 "Reranking failed; check HD_RAG_RERANK_PROVIDER, HD_RAG_REAL_RERANK_API, "
@@ -233,7 +240,8 @@ class ReadingPipeline:
         prompt = build_prompt_context(query, selected, final, history=turns, resolved_question=restated)
         try:
             generator = self.generator if self.generator is not None else generate_answer
-            return generator(prompt, config)
+            with stage("generation"):
+                return generator(prompt, config)
         except GenerationError as exc:
             # GenerationError contains only project-owned messages and safe diagnostics.
             raise ReadingPipelineError(f"Generation failed [{exc.code}]: {exc}") from None

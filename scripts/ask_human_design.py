@@ -16,6 +16,7 @@ from human_design.reading import ChartImageQuestionRequest, KnowledgeQuestionReq
 from human_design.reading.models import AnswerResult
 from human_design.reading.pipeline import ReadingPipelineError
 from human_design.reading.query_builder import InvalidQuestionError
+from human_design.tracing import request_trace
 
 
 class _SafeArgumentParser(argparse.ArgumentParser):
@@ -33,6 +34,9 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("query", help="One focused question (at most 2,000 Python characters).")
     parser.add_argument("--bodygraph", type=Path, help="Local chart image for the opt-in Phase 2 extraction facade.")
     parser.add_argument("--json", action="store_true", help="Print one public AnswerResult JSON object.")
+    parser.add_argument(
+        "--trace", action="store_true", help="Also print stage timings and token counts as JSON to stderr."
+    )
     return parser
 
 
@@ -49,7 +53,15 @@ def _print_answer(result: AnswerResult) -> None:
 
 def main(argv: Sequence[str] | None = None, *, pipeline: ReadingPipeline | None = None) -> int:
     args = _build_parser().parse_args(argv)
-    service = pipeline if pipeline is not None else ReadingPipeline()
+    with request_trace() as trace:
+        code = _ask(args, pipeline if pipeline is not None else ReadingPipeline())
+    if args.trace:
+        # Stage names, durations, error class names, model names and token counts only.
+        print(f"Trace: {json.dumps(trace.summary(), separators=(',', ':'))}", file=sys.stderr)
+    return code
+
+
+def _ask(args: argparse.Namespace, service: ReadingPipeline) -> int:
     try:
         if args.bodygraph is None:
             result = service.answer_knowledge_question(KnowledgeQuestionRequest(args.query))

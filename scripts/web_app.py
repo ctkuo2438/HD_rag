@@ -5,11 +5,15 @@
 The page and its assets are static files in scripts/web/. Conversations, their
 answers and validated charts are kept in a local SQLite file (--db), scoped to the
 browser that created them by an HttpOnly cookie. Uploaded images are never stored.
+Each answer request logs one line to stderr with its stage timings and token
+counts, never the question, answer, chart or anything identifying the browser.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
+import logging
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -45,10 +49,12 @@ from human_design.reading.history import MAX_TURNS
 from human_design.reading.models import AnswerResult, AnswerStatus, ConversationTurn
 from human_design.reading.pipeline import ReadingPipelineError
 from human_design.reading.query_builder import InvalidQuestionError, validate_query
+from human_design.tracing import RequestTrace, request_trace
 from human_design.vision.constants import PLANETARY_FIELDS
 from human_design.vision.models import BodyGraphExtractionResult
 
 _WEB = Path(__file__).resolve().parent / "web"
+_LOG = logging.getLogger("human_design.web")
 _DEFAULT_DB = Path("storage/web_app.sqlite3")
 _IMAGE_TYPES = ("png", "jpg", "jpeg", "webp", "gif")
 _MAX_UPLOAD_BYTES = 20 * 1024 * 1024
@@ -150,12 +156,14 @@ def answer_question(
     owner: Owner,
     store: ConversationStore,
     new_pipeline: Callable[[], ReadingPipeline],
+    trace: RequestTrace | None = None,
 ) -> Reply:
     """Validate the question, the conversation, then the upload, before any pipeline work.
 
     An upload becomes the conversation's chart once it validates; a later question
     without an upload reuses the conversation's saved chart. Recent turns of the
     conversation go with the question, so follow-ups can refer to earlier answers.
+    With the request's trace, the saved answer also keeps its time and token count.
     """
     query = validate_query(query)
     conversation = None
@@ -209,7 +217,7 @@ def answer_question(
     else:
         result = new_pipeline().answer_knowledge_question(KnowledgeQuestionRequest(query, history))
 
-    answer = stored_answer(result)
+    answer = stored_answer(result, None if trace is None else answer_usage(trace))
     saved_conversation = store.add_message(owner.id(), conversation_id, query, answer, chart=chart_ref)
     message = Message(query, None if chart_ref is None else chart_ref.name, answer, saved_conversation.updated_at)
     return Reply(saved_conversation, message, conversation_chart(store, owner.id(), saved_conversation))
@@ -278,7 +286,25 @@ def chart_summary(name: str, chart: BodyGraphExtractionResult) -> dict[str, Any]
     }
 
 
-def stored_answer(answer: AnswerResult) -> dict[str, Any]:
+def answer_usage(trace: RequestTrace) -> dict[str, Any] | None:
+    """The answer's time so far and OpenAI tokens; None when no stage ran, as for needs_focus."""
+    if not trace.stages:
+        return None
+    return {"seconds": round(trace.elapsed(), 3), "tokens": trace.total_tokens()}
+
+
+def usage_text(usage: dict[str, Any] | None) -> str | None:
+    """For example "12.3 s · 6,800 tokens"; the token part is left out when no reply reported counts."""
+    if usage is None:
+        return None
+    text = f"{usage['seconds']:.1f} s"
+    tokens = usage["tokens"]
+    if tokens is not None:
+        text += f" · {tokens:,} token{'' if tokens == 1 else 's'}"
+    return text
+
+
+def stored_answer(answer: AnswerResult, usage: dict[str, Any] | None = None) -> dict[str, Any]:
     """Only display fields: no chunk IDs, scores, paths or raw chart data."""
     return {
         "status": answer.status.value,
@@ -296,6 +322,7 @@ def stored_answer(answer: AnswerResult) -> dict[str, Any]:
         "chart_facts": [{"field": fact.field, "value": str(fact.value)} for fact in answer.chart_facts_used],
         "warnings": list(answer.warnings),
         "resolved_question": answer.resolved_question,
+        "usage": usage,
     }
 
 
@@ -315,8 +342,10 @@ def display_answer(answer: dict[str, Any]) -> dict[str, Any]:
             for fact in answer["chart_facts"]
         ],
         "warnings": answer["warnings"],
-        # Answers saved before follow-ups were restated have no resolved question.
+        # Answers saved before follow-ups were restated have no resolved question,
+        # and answers saved before timing was recorded have no usage.
         "resolved_question": answer.get("resolved_question"),
+        "usage": usage_text(answer.get("usage")),
     }
 
 
@@ -371,31 +400,52 @@ def _answer_response(
     store: ConversationStore,
     new_pipeline: Callable[[], ReadingPipeline],
 ) -> JSONResponse:
-    try:
-        if conversation_id and _CONVERSATION_ID.fullmatch(conversation_id) is None:
-            raise UnknownConversationError("Unknown conversation")
-        reply = answer_question(
-            question, upload, conversation_id or None, owner=owner, store=store, new_pipeline=new_pipeline
-        )
-        return JSONResponse(
-            {
-                "conversation": public_conversation(reply.conversation),
-                "message": public_message(reply.message),
-                "chart": reply.chart,
-            }
-        )
-    except InvalidQuestionError:
-        return _error(400, _INVALID_QUESTION)
-    except InvalidUploadError as exc:
-        return _error(400, str(exc))
-    except UnknownConversationError:
-        return _error(404, _UNKNOWN_CONVERSATION)
-    except (HybridIndexError, ReadingPipelineError, ConversationStoreError) as exc:
-        # These boundaries own sanitized messages with actionable variable names.
-        return _error(500, str(exc))
-    except Exception:
-        # Provider exceptions and local paths never reach the page or the logs.
-        return _error(500, _UNEXPECTED)
+    answer_status = None
+    with request_trace() as trace:
+        try:
+            if conversation_id and _CONVERSATION_ID.fullmatch(conversation_id) is None:
+                raise UnknownConversationError("Unknown conversation")
+            reply = answer_question(
+                question,
+                upload,
+                conversation_id or None,
+                owner=owner,
+                store=store,
+                new_pipeline=new_pipeline,
+                trace=trace,
+            )
+            answer_status = reply.message.answer["status"]
+            response = JSONResponse(
+                {
+                    "conversation": public_conversation(reply.conversation),
+                    "message": public_message(reply.message),
+                    "chart": reply.chart,
+                }
+            )
+        except InvalidQuestionError:
+            response = _error(400, _INVALID_QUESTION)
+        except InvalidUploadError as exc:
+            response = _error(400, str(exc))
+        except UnknownConversationError:
+            response = _error(404, _UNKNOWN_CONVERSATION)
+        except (HybridIndexError, ReadingPipelineError, ConversationStoreError) as exc:
+            # These boundaries own sanitized messages with actionable variable names.
+            response = _error(500, str(exc))
+        except Exception:
+            # Provider exceptions and local paths never reach the page or the logs.
+            response = _error(500, _UNEXPECTED)
+    _log_answer(response.status_code, answer_status, trace)
+    return response
+
+
+def _log_answer(http_status: int, answer_status: str | None, trace: RequestTrace) -> None:
+    """One JSON line of statuses, stage timings and token counts; failed stages name only the error class."""
+    record: dict[str, object] = {"http": http_status}
+    if answer_status is not None:
+        record["status"] = answer_status
+    record.update(trace.summary())
+    level = logging.WARNING if http_status >= 500 else logging.INFO
+    _LOG.log(level, "answer %s", json.dumps(record, separators=(",", ":")))
 
 
 def create_app(store: ConversationStore, pipeline_factory: Callable[[], ReadingPipeline] = ReadingPipeline) -> FastAPI:
@@ -493,6 +543,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     store = ConversationStore(args.db)
+    handler = logging.StreamHandler()  # stderr, next to uvicorn's own messages
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    _LOG.addHandler(handler)
+    _LOG.setLevel(logging.INFO)
+    _LOG.propagate = False
     print(f"Human Design Q&A: http://{args.host}:{args.port}  (press Ctrl+C to stop)")
     # Access logs would record client addresses for every request; they add nothing here.
     uvicorn.run(create_app(store), host=args.host, port=args.port, access_log=False, server_header=False)

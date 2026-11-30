@@ -9,6 +9,7 @@ from typing import Protocol
 from human_design.rag.config import AppConfig
 from human_design.rag.hybrid_index import HybridIndexError, safe_source_metadata
 from human_design.rag.models import HybridRetrievalResult, HybridSearchRequest, RetrievedChunk
+from human_design.tracing import stage
 
 
 class Retriever(Protocol):
@@ -116,11 +117,14 @@ class HybridRetriever:
             rrf_k=settings.rrf_k,
         )
         try:
-            dense = self.dense_adapter.retrieve(request.dense_query, settings.dense_top_k)
+            # Includes the query embedding request.
+            with stage("dense_retrieval"):
+                dense = self.dense_adapter.retrieve(request.dense_query, settings.dense_top_k)
         except Exception:
             raise HybridIndexError("Phase 3 dense retrieval failed; check the index") from None
         try:
-            sparse = self.sparse_adapter.retrieve(request.sparse_query, settings.sparse_top_k)
+            with stage("sparse_retrieval"):
+                sparse = self.sparse_adapter.retrieve(request.sparse_query, settings.sparse_top_k)
         except Exception:
             raise HybridIndexError("Phase 3 sparse retrieval failed; check the BM25 index") from None
         return replace(

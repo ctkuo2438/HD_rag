@@ -17,6 +17,7 @@ from human_design.rag.models import RetrievedChunk
 from human_design.reading.generator import GenerationError, GenerationValidationError, generate_answer
 from human_design.reading.models import AnswerStatus, ChartFact, PromptContext
 from human_design.reading.prompt import build_prompt_context, render_reading_prompt
+from human_design.tracing import TokenUsage, request_trace, stage
 
 
 TYPE_PATH = "derived_chart_data.basic_info.type"
@@ -568,3 +569,27 @@ def test_injection_and_path_like_content_reaches_provider_only_as_escaped_data(c
         value not in repr(answer) + caplog.text + str(capsys.readouterr())
         for value in (question, passage, "/private/provenance.pdf")
     )
+
+
+@pytest.mark.parametrize("raw", [None, "not json"])
+def test_token_usage_is_recorded_for_every_completed_request_even_an_invalid_one(raw):
+    client = FakeClient(raw=raw)
+    client.response.usage = SimpleNamespace(
+        input_tokens=900,
+        input_tokens_details=SimpleNamespace(cached_tokens=0),
+        output_tokens=150,
+        output_tokens_details=SimpleNamespace(reasoning_tokens=40),
+    )
+    with request_trace() as trace, stage("generation"):
+        if raw is None:
+            assert generate_answer(context(), settings(), client=client).status is AnswerStatus.OK
+        else:
+            with pytest.raises(GenerationValidationError):
+                generate_answer(context(), settings(), client=client)
+    assert trace.stages[0].usage == TokenUsage("fake-generation-model", 900, 0, 150, 40)
+
+
+def test_a_failed_provider_request_records_no_usage():
+    with request_trace() as trace, stage("generation"), pytest.raises(GenerationError):
+        generate_answer(context(), settings(), client=FakeClient(error=RuntimeError("provider down")))
+    assert trace.stages[0].usage is None

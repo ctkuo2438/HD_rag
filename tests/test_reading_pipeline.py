@@ -21,10 +21,12 @@ from human_design.reading.models import (
     AnswerStatus,
     ChartImageQuestionRequest,
     ChartQuestionRequest,
+    ConversationTurn,
     KnowledgeQuestionRequest,
 )
 from human_design.reading.prompt import build_source_citations
 from human_design.reading.query_builder import InvalidQuestionError
+from human_design.tracing import request_trace
 
 
 def settings(**changes):
@@ -511,3 +513,60 @@ def test_validation_precedes_broad_scope_matching(monkeypatch):
         with pytest.raises(InvalidQuestionError):
             ReadingPipeline().answer_knowledge_question(KnowledgeQuestionRequest(query))
     forbidden.assert_not_called()
+
+
+STAGES = ["dense_retrieval", "sparse_retrieval", "rerank", "generation"]
+
+
+def test_trace_names_every_stage_of_an_image_follow_up_in_order(chart):
+    pipeline, _ = service([], extractor=Mock(return_value=chart), rewriter=Mock(return_value="What is my Authority?"))
+    history = (ConversationTurn("How should I decide?", "Wait to respond."),)
+    with request_trace() as trace:
+        pipeline.answer_chart_image_question(ChartImageQuestionRequest("And that?", Path("not-read.png"), history))
+    assert [s.name for s in trace.stages] == ["chart_extraction", "rewrite", *STAGES]
+    assert all(s.error is None and s.usage is None for s in trace.stages)
+
+
+def test_trace_times_index_loading_only_for_production_indexes(tmp_path, monkeypatch):
+    config = settings(index_dir=tmp_path, real_embeddings=True, openai_api_key="fake-key")
+    dense, sparse = FakeRetriever("dense", []), FakeRetriever("sparse", [])
+    sparse.chunk_ids = ()
+    monkeypatch.setattr(module, "load_manifest", Mock(return_value=SimpleNamespace(ingestion_id=dense.ingestion_id)))
+    monkeypatch.setattr(module, "load_nodes", Mock(return_value=[]))
+    monkeypatch.setattr(module, "load_bm25_retriever", Mock(return_value=sparse))
+    monkeypatch.setattr(module, "load_dense_retriever", Mock(return_value=dense))
+    generator = Mock(return_value=AnswerResult(AnswerStatus.OK, "Answer [S1]."))
+    with request_trace() as trace:
+        ReadingPipeline(config=config, generator=generator).answer_knowledge_question(
+            KnowledgeQuestionRequest("Gate 42")
+        )
+    assert [s.name for s in trace.stages] == ["index_load", *STAGES]
+
+
+@pytest.mark.parametrize(
+    ("failing", "later_stages"),
+    [
+        ("extractor", []),
+        ("dense", STAGES[:1]),
+        ("reranker", STAGES[:3]),
+        ("generator", STAGES),
+    ],
+)
+def test_trace_ends_at_the_failing_stage_and_names_only_its_error_class(failing, later_stages, chart):
+    private = "fake-key /private/chart.png birth-date-1901 complete private passage"
+    bad = Mock(side_effect=GenerationValidationError(private, code="unknown_source"))
+    pipeline, _ = service([], extractor=bad if failing == "extractor" else Mock(return_value=chart))
+    if failing == "dense":
+        pipeline = replace(
+            pipeline, dense_retriever=SimpleNamespace(ingestion_id="same-canonical-ingestion", retrieve=bad)
+        )
+    pipeline = replace(
+        pipeline,
+        reranker=SimpleNamespace(rerank=bad) if failing == "reranker" else NoOpReranker(),
+        generator=bad if failing == "generator" else pipeline.generator,
+    )
+    with request_trace() as trace, pytest.raises((module.ReadingPipelineError, HybridIndexError)):
+        pipeline.answer_chart_image_question(ChartImageQuestionRequest("Profile", Path("not-read.png")))
+    assert [s.name for s in trace.stages] == ["chart_extraction", *later_stages]
+    assert [s.error for s in trace.stages] == [None] * len(later_stages) + ["GenerationValidationError"]
+    assert all(value not in json.dumps(trace.summary()) for value in private.split())

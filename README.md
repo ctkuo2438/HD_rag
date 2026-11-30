@@ -75,6 +75,8 @@ Each question searches the same book chunks two ways, by meaning (Chroma) and by
 
 You pay for your own API usage. OpenAI receives the question for embeddings, chart images for Vision, and the question with the selected passages and chart facts for the answer. A follow-up also sends the conversation's recent turns, once to restate it and once with the answer. Optional Cohere receives the question and candidate passages.
 
+Each answer shows how long it took and how many OpenAI tokens it used. The web app also logs one line per answer with each stage's duration and token counts, never its content ([format](docs/development.md#timings-and-token-counts)).
+
 Conversations and parsed charts are kept in a local SQLite file readable only by your user account and tied to your browser by a cookie; chart images are never stored. Deleting a conversation removes it, and deleting the file removes all history. The app listens only on localhost and loads nothing from other sites.
 
 Never commit keys, `.env`, PDFs, chart images or `storage/`. The release image includes indexed book passages but no PDFs, keys or private data.

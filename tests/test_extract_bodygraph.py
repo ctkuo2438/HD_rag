@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from human_design.tracing import TokenUsage, request_trace, stage
 from human_design.vision.client import VisionClientError, extract_bodygraph_raw_json
 from human_design.vision.config import VisionConfig
 from human_design.vision.models import BodyGraphExtractionResult
@@ -207,6 +208,30 @@ def test_real_client_passes_model_and_reasoning_effort_separately(
                 assert_all_object_schemas_are_strict(child)
 
     assert_all_object_schemas_are_strict(schema)
+
+
+def test_real_client_records_vision_token_usage_for_the_open_stage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    usage = SimpleNamespace(
+        input_tokens=2400,
+        input_tokens_details=SimpleNamespace(cached_tokens=0),
+        output_tokens=5100,
+        output_tokens_details=SimpleNamespace(reasoning_tokens=4300),
+    )
+
+    class FakeOpenAI:
+        def __init__(self, **_kwargs: object) -> None:
+            self.responses = SimpleNamespace(
+                create=lambda **_request: SimpleNamespace(output_text='{"mock": "response"}', usage=usage)
+            )
+
+    monkeypatch.setattr("openai.OpenAI", FakeOpenAI)
+    with request_trace() as trace, stage("chart_extraction"):
+        extract_bodygraph_raw_json(image_path=IMAGE_PATH, config=_config(real_api_enabled=True, api_key=FAKE_API_KEY))
+
+    assert trace.stages[0].usage == TokenUsage("gpt-5.5", 2400, 0, 5100, 4300)
+    assert FAKE_API_KEY not in json.dumps(trace.summary())
 
 
 def test_client_rejects_missing_image_in_mock_mode(tmp_path: Path) -> None:

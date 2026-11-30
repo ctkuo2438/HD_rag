@@ -37,6 +37,11 @@ same conversation, and the same image in a new conversation, reuse the saved cha
 A follow-up in a conversation also sends its recent questions and answers, and makes
 one extra small request that restates the follow-up as a standalone question.
 
+Each answer shows how long it took and how many OpenAI tokens it used. For a
+breakdown, run `docker compose logs`: each answer adds one line with the duration of
+each stage (chart reading, retrieval, answer generation) and its OpenAI token counts.
+It never contains your questions, answers or chart.
+
 Cohere reranking is optional and disabled by default. To enable it, set these in
 `.env` (its dependency and model default are already provided):
 

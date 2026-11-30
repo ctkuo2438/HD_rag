@@ -316,6 +316,12 @@ function assistantMessage(answer) {
     details.append(list);
     body.append(details);
   }
+
+  if (answer.usage) {
+    const usage = el("p", "answer-usage", answer.usage);
+    usage.title = "Time to answer, and OpenAI input plus output tokens for this question";
+    body.append(usage);
+  }
   return item;
 }
 

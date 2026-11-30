@@ -106,13 +106,13 @@ def test_short_circuit_statuses_are_normal_results(cli, status, json_mode, capsy
 def test_cli_exposes_exact_flags_without_abbreviations(cli, capsys):
     parser = cli._build_parser()
     options = {flag for action in parser._actions for flag in action.option_strings}
-    assert options == {"-h", "--help", "--bodygraph", "--json"}
+    assert options == {"-h", "--help", "--bodygraph", "--json", "--trace"}
     assert [a.dest for a in parser._actions if not a.option_strings] == ["query"]
     with pytest.raises(SystemExit) as caught:
         cli.main(["--help"])
     assert caught.value.code == 0
     help_text = capsys.readouterr().out
-    assert "--bodygraph" in help_text and "--json" in help_text
+    assert "--bodygraph" in help_text and "--json" in help_text and "--trace" in help_text
     assert "--mock" not in help_text and "--dump" not in help_text
 
 
@@ -352,3 +352,59 @@ def test_safe_subprocess_from_temporary_cwd(argv, code, expected, tmp_path):
     for value in ("fake-key", "fake-cohere-key", "/private/not-read.png", str(tmp_path)):
         assert value not in output
     assert not (tmp_path / "storage").exists()
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_trace_flag_prints_stage_timings_and_tokens_to_stderr_without_content(cli, fails, monkeypatch, capsys):
+    config = replace(
+        load_config(env={}), real_generation=True, generation_model="fake-model", openai_api_key="fake-key"
+    )
+    payload = {
+        "answer_markdown": "Reflective explanation [S1].",
+        "used_source_ids": ["S1"],
+        "used_chart_fact_paths": [],
+        "limitations": [],
+    }
+    usage = SimpleNamespace(
+        input_tokens=700,
+        input_tokens_details=SimpleNamespace(cached_tokens=0),
+        output_tokens=90,
+        output_tokens_details=SimpleNamespace(reasoning_tokens=30),
+    )
+    response = SimpleNamespace(status="completed", output_text=PRIVATE if fails else json.dumps(payload), usage=usage)
+    client = SimpleNamespace(responses=SimpleNamespace(create=Mock(return_value=response)), close=Mock())
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=Mock(return_value=client)))
+
+    def retriever(backend):
+        return SimpleNamespace(
+            ingestion_id="same",
+            retrieve=lambda *args: [
+                RetrievedChunk("canonical", "complete-private-passage", "reference.pdf", **{backend + "_rank": 1})
+            ],
+        )
+
+    pipeline = ReadingPipeline(config=config, dense_retriever=retriever("dense"), sparse_retriever=retriever("sparse"))
+    assert cli.main(["Gate 42", "--json", "--trace"], pipeline=pipeline) == (2 if fails else 0)
+    stdout, stderr = capsys.readouterr()
+    assert (json.loads(stdout)["status"] == "ok") if not fails else stdout == ""
+    *_, last = stderr.splitlines()
+    trace = json.loads(last.removeprefix("Trace: "))
+    assert [stage["name"] for stage in trace["stages"]] == [
+        "dense_retrieval",
+        "sparse_retrieval",
+        "rerank",
+        "generation",
+    ]
+    generation = trace["stages"][-1]
+    del generation["seconds"]
+    assert generation == {
+        "name": "generation",
+        **({"error": "GenerationValidationError"} if fails else {}),
+        "model": "fake-model",
+        "input_tokens": 700,
+        "cached_input_tokens": 0,
+        "output_tokens": 90,
+        "reasoning_tokens": 30,
+    }
+    for value in [*PRIVATE.split(), "Gate 42", "Reflective explanation"]:
+        assert value not in stderr

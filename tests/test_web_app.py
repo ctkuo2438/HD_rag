@@ -1,6 +1,8 @@
 """Offline contracts for the FastAPI chat app, using its real routes, a temporary history and injected pipelines."""
 
 import importlib.util
+import json
+import logging
 import re
 import sqlite3
 import sys
@@ -30,6 +32,7 @@ from human_design.reading.models import (
 from human_design.reading.pipeline import ReadingPipeline, ReadingPipelineError
 from human_design.reading.prompt import build_source_citations
 from human_design.reading.query_builder import InvalidQuestionError
+from human_design.tracing import RequestTrace, record_usage
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/web_app.py"
@@ -727,3 +730,128 @@ def test_an_unreadable_saved_chart_still_opens_the_history_and_says_why(web, sto
     assert reopened.status_code == 200 and len(reopened.json()["messages"]) == 1
     assert reopened.json()["chart"] is None and "upload the chart again" in reopened.json()["chart_error"]
     assert "private-observed-value" not in reopened.text
+
+
+STAGE_KEYS = {
+    "name",
+    "seconds",
+    "error",
+    "model",
+    "input_tokens",
+    "cached_input_tokens",
+    "output_tokens",
+    "reasoning_tokens",
+}
+
+
+def answer_logs(caplog):
+    records = [r for r in caplog.records if r.name == "human_design.web"]
+    assert all(r.getMessage().startswith("answer {") for r in records)
+    return [(r.levelno, json.loads(r.getMessage().removeprefix("answer "))) for r in records]
+
+
+def test_each_answer_logs_one_line_of_stage_timings_and_nothing_private(web, store, chart_flow, caplog):
+    caplog.set_level(logging.INFO, logger="human_design.web")
+    c = client(web, store, chart_flow.factory)
+    first = ask(c, image=("Rina chart.png", b"synthetic-image", "image/png"))
+    conversation = first.json()["conversation"]["id"]
+    assert ask(c, "And my channels?", conversation=conversation).status_code == 200
+    logs = answer_logs(caplog)
+    assert [(level, line["http"], line["status"]) for level, line in logs] == [(logging.INFO, 200, "ok")] * 2
+    retrieval = ["dense_retrieval", "sparse_retrieval", "rerank", "generation"]
+    assert [s["name"] for s in logs[0][1]["stages"]] == ["chart_extraction", *retrieval]
+    assert [s["name"] for s in logs[1][1]["stages"]] == ["rewrite", *retrieval]  # the saved chart skips Vision
+    for _, line in logs:
+        assert set(line) == {"http", "status", "seconds", "stages"}
+        assert all(set(s) <= STAGE_KEYS for s in line["stages"])
+    private = ["How should I make decisions?", "And my channels?", "Rina chart.png", conversation]
+    private += [c.cookies["hd_owner"], "Synthetic reference passage.", "A reflective answer", "127.0.0.1", "testclient"]
+    assert all(value not in caplog.text for value in private)
+
+
+def test_failed_and_rejected_answers_log_their_http_status_without_details(web, store, chart_flow, caplog):
+    caplog.set_level(logging.INFO, logger="human_design.web")
+    chart_flow.generator.side_effect = RuntimeError(PRIVATE)
+    c = client(web, store, chart_flow.factory)
+    assert ask(c, image=IMAGE).status_code == 500
+    assert ask(c, "   ").status_code == 400
+    (failed_level, failed), (rejected_level, rejected) = answer_logs(caplog)
+    assert failed_level == logging.WARNING and failed["http"] == 500 and "status" not in failed
+    assert failed["stages"][-1]["name"] == "generation" and failed["stages"][-1]["error"] == "RuntimeError"
+    assert rejected_level == logging.INFO and rejected["http"] == 400 and rejected["stages"] == []
+    assert all(value not in caplog.text for value in PRIVATE.split())
+
+
+def test_main_writes_answer_lines_to_stderr_without_access_logs(web, tmp_path, monkeypatch, capsys):
+    logger = logging.getLogger("human_design.web")
+    saved = (list(logger.handlers), logger.propagate, logger.level)
+    run = Mock()
+    monkeypatch.setattr(web.uvicorn, "run", run)
+    try:
+        assert web.main(["--db", str(tmp_path / "web.sqlite3")]) == 0
+        web._log_answer(200, "ok", RequestTrace(seconds=1.5))
+    finally:
+        logger.handlers[:] = saved[0]
+        logger.propagate = saved[1]
+        logger.setLevel(saved[2])
+    assert run.call_args.kwargs["access_log"] is False
+    *_, line = capsys.readouterr().err.splitlines()
+    assert re.fullmatch(
+        r"\S+ \S+ INFO answer \{\"http\":200,\"status\":\"ok\",\"seconds\":1\.5,\"stages\":\[\]\}", line
+    )
+
+
+def usage(input_tokens, output_tokens):
+    return SimpleNamespace(input_tokens=input_tokens, output_tokens=output_tokens)
+
+
+def test_answers_show_their_time_and_tokens_and_keep_them_when_reopened(web, store, chart_flow):
+    answer = chart_flow.generator.side_effect
+
+    def extract(image_path):
+        record_usage("vision-model", usage(2400, 5100))
+        return chart_flow.chart
+
+    def generate(prompt, config):
+        record_usage("generation-model", usage(900, 150))
+        return answer(prompt, config)
+
+    chart_flow.extractor.side_effect, chart_flow.generator.side_effect = extract, generate
+    c = client(web, store, chart_flow.factory)
+    first = ask(c, image=IMAGE).json()
+    second = ask(c, "And my channels?", conversation=first["conversation"]["id"]).json()
+    shown = [first["message"]["answer"]["usage"], second["message"]["answer"]["usage"]]
+    assert re.fullmatch(r"\d+\.\d s · 8,550 tokens", shown[0])  # Vision and the answer
+    assert re.fullmatch(r"\d+\.\d s · 1,050 tokens", shown[1])  # the saved chart skips Vision
+    reopened = c.get(f"/api/conversations/{first['conversation']['id']}").json()
+    assert [m["answer"]["usage"] for m in reopened["messages"]] == shown
+    saved = store.messages(c.cookies["hd_owner"], first["conversation"]["id"])
+    assert [set(m.answer["usage"]) for m in saved] == [{"seconds", "tokens"}] * 2
+    assert [m.answer["usage"]["tokens"] for m in saved] == [8550, 1050]
+
+
+def test_answers_without_stages_or_token_counts_show_less(web, store, chart_flow):
+    c = client(web, store, chart_flow.factory)
+    focus = ask(c, "Give me a complete reading").json()["message"]["answer"]
+    assert focus["status"] == "needs_focus" and focus["usage"] is None  # nothing ran
+    plain = ask(c, "What is Authority?").json()["message"]["answer"]
+    assert re.fullmatch(r"\d+\.\d s", plain["usage"])  # fake providers report no tokens
+
+
+@pytest.mark.parametrize(
+    ("saved", "shown"),
+    [
+        ({"seconds": 12.345, "tokens": 6800}, "12.3 s · 6,800 tokens"),
+        ({"seconds": 95.0, "tokens": 1}, "95.0 s · 1 token"),
+        ({"seconds": 0.04, "tokens": None}, "0.0 s"),
+        (None, None),
+    ],
+)
+def test_usage_text(web, saved, shown):
+    assert web.usage_text(saved) == shown
+
+
+def test_answers_saved_before_usage_was_recorded_still_display(web):
+    saved = web.stored_answer(result())
+    del saved["usage"]
+    assert web.display_answer(saved)["usage"] is None

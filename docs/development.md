@@ -97,13 +97,25 @@ A question asked in an existing conversation carries that conversation's latest 
 
 The pipeline order is: validate the question, check broad scope, adapt the chart, then load configuration, select the recent turns and call `rewrite_question` in [reading/generator.py](../src/human_design/reading/generator.py). That is one strict-schema Responses request with the generation opt-in, model and key, `store=False` and no retries; the restated question must pass `validate_query`. A restatement that asks for a full reading returns `needs_focus`. Fact selection and retrieval use the restated question; the prompt gets the original question, the restated one and the turns, all escaped, and the template treats turns as context that is never cited or used as evidence. `AnswerResult.resolved_question` carries the restatement when it differs from the question. Rewrite failures raise `ReadingPipelineError` as `Follow-up rewrite failed [code]` before any retrieval. A question without history makes no rewrite request. Each chart-image CLI invocation performs a new extraction. Both interfaces preserve the same validation, scope, citation and provider gates.
 
+### Timings and token counts
+
+[tracing.py](../src/human_design/tracing.py) records how long each stage of one request takes and the token counts that each OpenAI Responses reply reports. The web app writes one line per answer request to stderr, so `docker compose logs` shows it too; `ask_human_design.py --trace` prints the same summary to stderr after the answer. Without an open trace the stage markers do nothing.
+
+```text
+2026-11-30 18:02:11,482 INFO answer {"http":200,"status":"ok","seconds":14.204,"stages":[{"name":"rewrite","seconds":1.802,"model":"gpt-6.2-astra","input_tokens":820,"cached_input_tokens":0,"output_tokens":45,"reasoning_tokens":0},{"name":"index_load","seconds":0.121},...]}
+```
+
+Stages appear in the order they finish: `chart_extraction` (Vision, only for an image without a saved chart), `rewrite` (follow-ups only), `index_load` (opening the Chroma and BM25 indexes, once per question), `dense_retrieval` (includes the query embedding request), `sparse_retrieval`, `rerank` and `generation`. A request that stops early, such as `needs_focus` or `insufficient_evidence`, lists only the stages it ran. A failed stage adds `error` with the exception class name only. `status` is the answer status and is absent when the request failed; failed (5xx) requests log at `WARNING`. Token counts are recorded before the reply is parsed, because an incomplete or invalid reply is billed too. Embedding and Cohere usage are timed but not counted. Lines never contain the question, answers, passages, chart facts, file names, conversation or owner IDs, or client addresses.
+
+The web app also saves each answer's time and token total with the answer as `usage` (`seconds` until the answer is saved, and `tokens`: input plus output over every reply that reported counts, which already include cached input and reasoning) and shows it below the answer, for example `12.3 s · 6,800 tokens`. The token part is left out when no reply reported counts; an answer for which no stage ran, such as `needs_focus`, and answers saved before this change show nothing.
+
 ## CLI source map
 
 Each CLI script owns its argument parsing. Look for `parser.add_argument(...)` below, or run `uv run python scripts/<script>.py --help` with the [offline environment](#offline-verification).
 
 | Tool | Source | Parser location |
 | --- | --- | --- |
-| Focused Q&A | [ask_human_design.py](../scripts/ask_human_design.py) | `_build_parser()`; query, `--bodygraph`, `--json` |
+| Focused Q&A | [ask_human_design.py](../scripts/ask_human_design.py) | `_build_parser()`; query, `--bodygraph`, `--json`, `--trace` |
 | Hybrid index build | [build_hybrid_index.py](../scripts/build_hybrid_index.py) | `main()`; only `--help`, settings come from configuration |
 | Chart extraction | [extract_bodygraph.py](../scripts/extract_bodygraph.py) | `_build_parser()` |
 | Chart evaluation | [evaluate_bodygraph_extraction.py](../scripts/evaluate_bodygraph_extraction.py) | `_build_parser()` |
@@ -145,7 +157,7 @@ Use the [offline environment](#offline-verification) for routine checks and smok
 
 - Index build/reload: `test_ingestion.py`, `test_chunking.py`, `test_embeddings.py`, `test_hybrid_index.py`, `test_bm25.py`, `test_retriever.py`.
 - Charts: `test_bodygraph_parser.py`, `test_bodygraph_interpreter.py`, `test_bodygraph_validation.py`, `test_bodygraph_evaluation.py`, `test_extract_bodygraph.py`.
-- Answers/interfaces: `test_reading_pipeline.py`, `test_generation.py`, `test_ask_human_design.py`, `test_web_app.py`, `test_conversations.py`, `test_conversation_memory.py`.
+- Answers/interfaces: `test_reading_pipeline.py`, `test_generation.py`, `test_ask_human_design.py`, `test_web_app.py`, `test_conversations.py`, `test_conversation_memory.py`, `test_tracing.py`.
 - End to end: `test_smoke_offline.py` runs the [offline smoke check](verification.md) over a synthetic index and the real app.
 
 Tests that need a chart build it from one sanitized response with the helpers in [tests/chart_fixtures.py](../tests/chart_fixtures.py), such as `payload_with_gates(24, 61)`; [tests/conftest.py](../tests/conftest.py) provides the `chart` and `invalid_chart` fixtures.

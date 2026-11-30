@@ -9,6 +9,7 @@ import mimetypes
 from pathlib import Path
 from typing import cast
 
+from human_design.tracing import record_usage
 from human_design.vision.config import VisionConfig
 from human_design.vision.constants import PLANETARY_FIELDS
 from human_design.vision.prompt import load_bodygraph_raw_extraction_prompt
@@ -153,6 +154,8 @@ def extract_bodygraph_raw_json_with_real_api(
         )
     except Exception as exc:
         raise VisionClientError("Vision API request failed. Check your API configuration and try again.") from exc
+
+    record_usage(config.model, getattr(response, "usage", None))
 
     # extract the output text from the response
     output_text = response.output_text

@@ -139,6 +139,15 @@ class _HashEmbedding(BaseEmbedding):
         return _hash_vector(text)
 
 
+# Each fake reply reports 1,200 input and 300 output tokens, as a real reply's usage would.
+_FAKE_USAGE = SimpleNamespace(
+    input_tokens=1200,
+    input_tokens_details=SimpleNamespace(cached_tokens=0),
+    output_tokens=300,
+    output_tokens_details=SimpleNamespace(reasoning_tokens=0),
+)
+
+
 class _AnswerModel:
     """Fake Responses client; ``_test_only`` is the generator's offline test hook."""
 
@@ -149,7 +158,7 @@ class _AnswerModel:
         self.responses: Any = self
 
     def create(self, **_request: object) -> SimpleNamespace:
-        return SimpleNamespace(status="completed", output_text=json.dumps(self._payload))
+        return SimpleNamespace(status="completed", output_text=json.dumps(self._payload), usage=_FAKE_USAGE)
 
     def close(self) -> None:
         pass
@@ -467,6 +476,18 @@ def _web_checks(
         )
     )
 
+    # Each fake reply reports 1,500 tokens; the follow-up adds its rewrite request.
+    usage = [m["answer"]["usage"] for m in opened]
+    tokens = [re.sub(r"^\d+\.\d s · ", "", text or "") for text in usage]
+    checks.append(
+        Check(
+            "F18",
+            "Saved answers keep their time and token totals",
+            tokens == ["1,500 tokens", "3,000 tokens"],
+            f"usage={usage}",
+        )
+    )
+
     summary = client.get(f"/api/conversations/{conversation}").json().get("chart") or {}
     channels = summary.get("channels", [])
     checks.append(
@@ -738,6 +759,7 @@ def run_browser_checks(work_dir: Path) -> list[Check]:
             browser.screenshot(screenshots / "home.png")
             answered = browser.ask(_GROUPED, "!!document.querySelector('#messages .message-assistant .prose')")
             listed = browser.citations()
+            usage = browser.evaluate("document.querySelector('#messages .answer-usage')?.innerText ?? ''")
             browser.screenshot(screenshots / "answer.png")
             browser.emulate(dark=True)
             browser.screenshot(screenshots / "answer_dark.png")
@@ -785,6 +807,7 @@ def run_browser_checks(work_dir: Path) -> list[Check]:
                 10,
             )
             reopened = browser.citations()
+            reopened_usage = browser.evaluate("document.querySelector('#messages .answer-usage')?.innerText ?? ''")
             browser.screenshot(screenshots / "reopened.png")
             browser.emulate(mobile=True)
             browser.evaluate("document.getElementById('menu').click()")
@@ -796,6 +819,14 @@ def run_browser_checks(work_dir: Path) -> list[Check]:
                     "Browser reopens the saved conversation after a reload",
                     listed and restored and reopened == ["S1", "S2"],
                     f"listed={listed} restored={restored} sources={reopened}",
+                )
+            )
+            checks.append(
+                Check(
+                    "F18",
+                    "Browser shows the answer's time and tokens, also reopened",
+                    re.fullmatch(r"\d+\.\d s · 1,500 tokens", usage) is not None and reopened_usage == usage,
+                    f"shown={usage!r} reopened={reopened_usage!r}",
                 )
             )
 
