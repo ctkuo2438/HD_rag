@@ -797,6 +797,32 @@ def run_browser_checks(work_dir: Path) -> list[Check]:
                     f"answered={followed} restated={_PROFILE in restated}",
                 )
             )
+
+            # A long conversation must scroll inside the thread with the composer in view.
+            browser.evaluate(
+                "(() => { const list = document.getElementById('messages'); const items = [...list.children];"
+                " for (let i = 0; i < 12; i++) items.forEach(n => list.append(n.cloneNode(true))); })()"
+            )
+            layout = []
+            for mobile in (False, True):
+                browser.emulate(mobile=mobile)
+                layout.append(
+                    browser.evaluate(
+                        "(() => { const t = document.getElementById('thread');"
+                        " const c = document.getElementById('composer').getBoundingClientRect();"
+                        " return t.scrollHeight > t.clientHeight && c.bottom <= innerHeight"
+                        " && document.documentElement.scrollHeight <= innerHeight; })()"
+                    )
+                )
+            browser.emulate()
+            checks.append(
+                Check(
+                    "F15",
+                    "Long conversation scrolls; composer stays in view",
+                    all(layout),
+                    f"desktop={layout[0]} phone={layout[1]}",
+                )
+            )
         finally:
             browser.close()
     return checks

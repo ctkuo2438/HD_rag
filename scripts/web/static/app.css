@@ -137,6 +137,9 @@ button {
 .app {
   display: grid;
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  /* One row exactly the viewport's height: an auto row would grow with a long
+     conversation, push the composer off screen and stop the thread from scrolling. */
+  grid-template-rows: minmax(0, 1fr);
   height: 100vh;
   height: 100dvh;
 }
@@ -146,6 +149,7 @@ button {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
   height: 100%;
   background: radial-gradient(900px 480px at 50% -160px, var(--glow), transparent 70%), var(--bg);
 }
