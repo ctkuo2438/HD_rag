@@ -8,7 +8,7 @@ Ask about one topic at a time: Type, Strategy, Authority, Profile, Definition, o
 
 You need Docker with Compose (Docker Desktop includes both) and your own OpenAI API key. The image already contains the app and the complete knowledge index; no clone, Python or PDFs are needed.
 
-1. Download [hd-rag-starter-0.2.0.tar.gz](https://github.com/ctkuo2438/HD_rag/releases/download/v0.2.0/hd-rag-starter-0.2.0.tar.gz) from the [v0.2.0 release](https://github.com/ctkuo2438/HD_rag/releases/tag/v0.2.0) and extract it. In that folder, copy `.env.example` to `.env` and fill in your key:
+1. Download [hd-rag-starter-0.2.1.tar.gz](https://github.com/ctkuo2438/HD_rag/releases/download/v0.2.1/hd-rag-starter-0.2.1.tar.gz) from the [v0.2.1 release](https://github.com/ctkuo2438/HD_rag/releases/tag/v0.2.1) and extract it. In that folder, copy `.env.example` to `.env` and fill in your key:
 
    ```dotenv
    OPENAI_API_KEY=replace-with-your-openai-key

@@ -75,9 +75,9 @@ need the instructions above.
 
 There are two release artifacts:
 
-- **Docker image**: `ghcr.io/ctkuo2438/hd-rag:0.2.0`, including the app and the
+- **Docker image**: `ghcr.io/ctkuo2438/hd-rag:0.2.1`, including the app and the
   complete knowledge index. Publish this to GHCR.
-- **Starter archive**: `dist/hd-rag-starter-0.2.0.tar.gz`, containing Compose,
+- **Starter archive**: `dist/hd-rag-starter-0.2.1.tar.gz`, containing Compose,
   the key template and this guide. Attach this to a GitHub Release.
 
 The image distributes indexed book passages as well as vectors. Keep keys,
@@ -91,9 +91,9 @@ four artifacts together: `manifest.json`, `nodes.jsonl`, `chroma/`, and `bm25/`.
 ```sh
 docker buildx build --target release \
   --build-context knowledge=./storage/hybrid_v1 \
-  --build-arg VERSION=0.2.0 \
+  --build-arg VERSION=0.2.1 \
   --platform linux/amd64,linux/arm64 \
-  --tag ghcr.io/ctkuo2438/hd-rag:0.2.0 --load .
+  --tag ghcr.io/ctkuo2438/hd-rag:0.2.1 --load .
 ```
 
 Multi-platform local loading requires Docker's containerd image store. This build
@@ -113,7 +113,7 @@ Once the local image has passed verification, run:
 
 ```sh
 docker login ghcr.io --username ctkuo2438
-docker push ghcr.io/ctkuo2438/hd-rag:0.2.0
+docker push ghcr.io/ctkuo2438/hd-rag:0.2.1
 ```
 
 This uploads the already-built local image. Keep both architectures by using the
@@ -129,7 +129,7 @@ are private by default. See
 
 ```sh
 mkdir -p dist
-COPYFILE_DISABLE=1 tar -czf dist/hd-rag-starter-0.2.0.tar.gz compose.yaml -C docker .env.example README.md
+COPYFILE_DISABLE=1 tar -czf dist/hd-rag-starter-0.2.1.tar.gz compose.yaml -C docker .env.example README.md
 ```
 
 The archive contains only three files: a copy of the root `compose.yaml`, plus
