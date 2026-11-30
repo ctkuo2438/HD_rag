@@ -407,10 +407,12 @@ def run_web_checks(config: AppConfig) -> list[Check]:
     with tempfile.TemporaryDirectory(prefix="hd-smoke-history-") as history:
         store = ConversationStore(Path(history) / "web_app.sqlite3")
         app = _web_app_module().create_app(store, lambda: offline_pipeline(config, recorder, extractor=extract))
-        return _web_checks(TestClient(app), extractions, recorder)
+        return _web_checks(TestClient(app), extractions, recorder, chart)
 
 
-def _web_checks(client: Any, extractions: list[str], recorder: _Recorder) -> list[Check]:
+def _web_checks(
+    client: Any, extractions: list[str], recorder: _Recorder, chart: BodyGraphExtractionResult
+) -> list[Check]:
     def ask(
         question: str, image: tuple[str, bytes, str] | None = None, conversation: str | None = None
     ) -> tuple[int, dict[str, Any]]:
@@ -462,6 +464,19 @@ def _web_checks(client: Any, extractions: list[str], recorder: _Recorder) -> lis
             "History lists conversations and reopens their answers",
             len(listed) == 2 and listed[0] == conversation and [m["question"] for m in opened] == [_DECISION, _PROFILE],
             f"conversations={len(listed)} reopened_messages={len(opened)}",
+        )
+    )
+
+    summary = client.get(f"/api/conversations/{conversation}").json().get("chart") or {}
+    channels = summary.get("channels", [])
+    checks.append(
+        Check(
+            "F17",
+            "Conversation shows its saved chart facts",
+            summary.get("name") == "chart.png"
+            and set(channels) == set(chart.derived_chart_data.active_channels)
+            and any(fact["label"] == "Profile" for fact in summary.get("basics", [])),
+            f"name={summary.get('name')} channels={len(channels)}",
         )
     )
 
@@ -821,6 +836,38 @@ def run_browser_checks(work_dir: Path) -> list[Check]:
                     "Long conversation scrolls; composer stays in view",
                     all(layout),
                     f"desktop={layout[0]} phone={layout[1]}",
+                )
+            )
+
+            # Attach a chart in a new chat, then open the saved chart panel.
+            browser.evaluate("document.getElementById('new-chat').click()")
+            browser.wait_for("document.getElementById('main').classList.contains('is-empty')", 5)
+            node = browser._send("Runtime.evaluate", {"expression": "document.getElementById('image')"})
+            browser._send(
+                "DOM.setFileInputFiles", {"files": [str(_CHART_IMAGE)], "objectId": node["result"]["objectId"]}
+            )
+            browser.wait_for("!document.getElementById('attachment').hidden", 10)
+            answered = browser.ask(
+                _DECISION, "document.querySelectorAll('#messages .message-assistant .prose').length === 1"
+            )
+            browser.evaluate("document.getElementById('chart-badge').click()")
+            opened = browser.wait_for("!document.getElementById('chart-panel').hidden", 5)
+            shown = browser.evaluate(
+                "[...document.querySelectorAll('#chart-panel .panel-section')]"
+                ".find(s => s.querySelector('h3').textContent.startsWith('Channels'))"
+                "?.querySelectorAll('.tag').length ?? 0"
+            )
+            browser.screenshot(screenshots / "chart_panel.png")
+            browser.emulate(mobile=True)
+            browser.screenshot(screenshots / "chart_panel_mobile.png")
+            browser.emulate()
+            expected = len(_chart().derived_chart_data.active_channels)
+            checks.append(
+                Check(
+                    "F17",
+                    "Browser panel lists the saved chart's facts",
+                    answered and opened and shown == expected,
+                    f"answered={answered} opened={opened} channels={shown}/{expected}",
                 )
             )
         finally:

@@ -1,6 +1,7 @@
 """Offline contracts for the FastAPI chat app, using its real routes, a temporary history and injected pipelines."""
 
 import importlib.util
+import json
 import re
 import sqlite3
 import sys
@@ -29,6 +30,7 @@ from human_design.reading.models import (
 from human_design.reading.pipeline import ReadingPipeline, ReadingPipelineError
 from human_design.reading.prompt import build_source_citations
 from human_design.reading.query_builder import InvalidQuestionError
+from human_design.vision.constants import PLANETARY_FIELDS
 from human_design.vision.interpreter import interpret_bodygraph
 from human_design.vision.models import BodyGraphExtractionResult, ParseResult
 from human_design.vision.parser import parse_bodygraph_raw_extraction_json
@@ -690,3 +692,77 @@ def test_deleting_a_conversation_also_deletes_its_saved_chart(web, store, chart_
         assert db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0
     assert ask(c, image=IMAGE).status_code == 200
     assert chart_flow.extractor.call_count == 2
+
+
+def test_the_saved_chart_is_summarized_with_the_answer_and_the_conversation(web, store, chart_flow):
+    c = client(web, store, chart_flow.factory)
+    reply = ask(c, image=("Rina.png", b"synthetic-image", "image/png")).json()
+    summary = reply["chart"]
+    derived = chart_flow.chart.derived_chart_data
+    assert summary["name"] == "Rina.png"
+    assert [fact["label"] for fact in summary["basics"]] == [
+        "Type",
+        "Authority",
+        "Profile",
+        "Strategy",
+        "Definition",
+        "Not-Self Theme",
+        "Signature",
+    ]
+    assert {fact["label"]: fact["value"] for fact in summary["basics"]}["Authority"] == derived.basic_info.authority
+    assert set(summary["channels"]) == set(derived.active_channels)
+    assert set(summary["defined_centers"]) == set(derived.defined_centers)
+    assert not set(summary["defined_centers"]) & set(summary["undefined_centers"])
+    assert summary["gates"] == sorted(set(derived.active_gates))
+    grouped = [center for group in summary["definition_groups"] for center in group["centers"]]
+    assert sorted(grouped) == sorted(derived.defined_centers)
+    assert len(summary["activations"]["personality"]) == len(summary["activations"]["design"]) == 13
+    assert summary["activations"]["personality"][0]["planet"] == "Sun"
+    reopened = c.get(f"/api/conversations/{reply['conversation']['id']}").json()
+    assert reopened["chart"] == summary and reopened["chart_error"] is None
+
+
+def test_a_conversation_without_a_chart_has_no_summary(web, store, fake):
+    _, constructor = fake
+    c = client(web, store, constructor)
+    reply = ask(c).json()
+    assert reply["chart"] is None
+    reopened = c.get(f"/api/conversations/{reply['conversation']['id']}").json()
+    assert reopened["chart"] is None and reopened["chart_error"] is None
+
+
+def test_the_summary_leaves_out_values_the_rules_could_not_derive(web, chart_flow):
+    raw = (ROOT / "tests/fixtures/bodygraph/test1_raw_response.json").read_text()
+    payload = json.loads(raw)
+    # Gates 24 and 61 define only Head and Ajna: a Projector whose Authority the rules cannot derive.
+    for column in ("personality", "design"):
+        for index, planet in enumerate(PLANETARY_FIELDS):
+            payload[column][planet] = f"{(24, 61)[index % 2]}.{index % 6 + 1}"
+    payload.update(
+        visually_defined_centers=["Head", "Ajna"],
+        visually_active_gates=[24, 61],
+        visible_colored_channels=["24-61"],
+        uncertain_items=[],
+    )
+    parsed = parse_bodygraph_raw_extraction_json(json.dumps(payload))
+    derived = interpret_bodygraph(parsed.raw_vision)
+    chart = BodyGraphExtractionResult(
+        parsed.raw_vision,
+        derived.derived_chart_data,
+        validate_bodygraph_extraction(parse_result=parsed, interpretation_result=derived),
+    )
+    assert chart.validation_result.is_valid and chart.derived_chart_data.basic_info.authority == "Needs Review"
+    summary = web.chart_summary("chart.png", chart)
+    assert "Authority" not in [fact["label"] for fact in summary["basics"]]
+    assert "Needs Review" not in str(summary)
+
+
+def test_an_unreadable_saved_chart_still_opens_the_history_and_says_why(web, store, chart_flow, db_path):
+    c = client(web, store, chart_flow.factory)
+    conversation = ask(c, image=IMAGE).json()["conversation"]["id"]
+    with sqlite3.connect(db_path) as db:
+        db.execute("UPDATE charts SET chart_json = ?", ('{"raw_vision": "private-observed-value"}',))
+    reopened = c.get(f"/api/conversations/{conversation}")
+    assert reopened.status_code == 200 and len(reopened.json()["messages"]) == 1
+    assert reopened.json()["chart"] is None and "upload the chart again" in reopened.json()["chart_error"]
+    assert "private-observed-value" not in reopened.text

@@ -318,6 +318,7 @@ button {
 }
 
 .chart-badge {
+  cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -339,6 +340,158 @@ button {
 .chart-badge span {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.chart-badge:hover,
+.chart-badge[aria-expanded="true"] {
+  border-color: var(--accent);
+}
+
+.chart-badge .chevron {
+  color: var(--muted);
+  transition: transform 0.15s;
+}
+
+.chart-badge[aria-expanded="true"] .chevron {
+  transform: rotate(180deg);
+}
+
+/* Saved chart panel, below the badge */
+
+.chart-panel {
+  position: absolute;
+  top: 56px;
+  right: 16px;
+  z-index: 15;
+  width: min(390px, calc(100% - 32px));
+  max-height: calc(100% - 72px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px 18px 18px;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.panel-head h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.panel-name {
+  margin: 2px 0 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.panel-note {
+  margin: 10px 0 12px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.panel-error {
+  margin: 10px 0 0;
+  color: var(--error-text);
+  font-size: 14px;
+}
+
+.chart-panel .fact-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0;
+}
+
+.panel-section {
+  margin-top: 16px;
+}
+
+.group + .group {
+  margin-top: 10px;
+}
+
+.group-label {
+  margin: 0 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.centers .tags + .group-label {
+  margin-top: 10px;
+}
+
+.group-channels {
+  margin: 5px 0 0;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.nowrap {
+  white-space: nowrap;
+}
+
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tag {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.tag.mono {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.tag.muted {
+  background: var(--sunken);
+  color: var(--text-soft);
+  font-weight: 500;
+}
+
+.chart-panel details.answer-section {
+  margin-top: 16px;
+}
+
+.chart-panel details .tags {
+  margin-top: 10px;
+}
+
+.activation-table {
+  width: 100%;
+  margin-top: 12px;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.activation-table th,
+.activation-table td {
+  padding: 5px 6px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+}
+
+.activation-table th {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.activation-table td + td {
+  font-family: var(--mono);
 }
 
 .icon-button {
@@ -1045,6 +1198,11 @@ details[open].answer-section summary::before {
 
   .topbar {
     padding: 8px 14px;
+  }
+
+  .chart-panel {
+    right: 12px;
+    width: calc(100% - 24px);
   }
 
   .messages {

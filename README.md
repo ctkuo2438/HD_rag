@@ -136,7 +136,7 @@ Start the web app and open http://127.0.0.1:8501; stop it with Ctrl+C:
 uv run python scripts/web_app.py
 ```
 
-Ask in the box at the bottom and keep asking in the same conversation; attach your chart image with **+**. Past conversations are listed on the left.
+Ask in the box at the bottom and keep asking in the same conversation; attach your chart image with **+**. Click the chart name at the top to see the saved facts answers can use, such as Type, Authority, Profile, Channels and Centers. Past conversations are listed on the left.
 
 By default it listens only on 127.0.0.1, port 8501, and saves conversations to `storage/web_app.sqlite3`; `--host`, `--port` and `--db` change these (see `main()` in [scripts/web_app.py](scripts/web_app.py)).
 

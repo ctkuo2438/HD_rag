@@ -34,6 +34,7 @@ const historyEmpty = $("history-empty");
 const topbarTitle = $("topbar-title");
 const chartBadge = $("chart-badge");
 const chartBadgeName = $("chart-badge-name");
+const chartPanel = $("chart-panel");
 const statusLine = $("status");
 
 let conversation = null; // {id, title, chart_name} of the open conversation
@@ -138,14 +139,98 @@ function chooseFile(file) {
   question.focus();
 }
 
+/* Saved chart panel */
+
+function tags(values, className = "tag") {
+  const list = el("div", "tags");
+  for (const value of values) list.append(el("span", className, String(value)));
+  return list;
+}
+
+function panelSection(title, ...content) {
+  const section = el("section", "panel-section");
+  section.append(el("h3", "section-title", title), ...content);
+  return section;
+}
+
+function activationTable(activations) {
+  const table = el("table", "activation-table");
+  const head = el("tr");
+  head.append(el("th", "", "Planet"), el("th", "", "Personality"), el("th", "", "Design"));
+  table.append(head);
+  const planets = [...new Set([...activations.personality, ...activations.design].map((a) => a.planet))];
+  for (const planet of planets) {
+    const row = el("tr");
+    const value = (column) => (activations[column].find((a) => a.planet === planet) || { value: "-" }).value;
+    row.append(el("td", "", planet), el("td", "", value("personality")), el("td", "", value("design")));
+    table.append(row);
+  }
+  return table;
+}
+
+function renderChartPanel(chart, error) {
+  chartPanel.replaceChildren();
+  const head = el("div", "panel-head");
+  head.append(el("h2", "", "Your chart"));
+  if (chart) head.append(el("p", "panel-name", chart.name));
+  chartPanel.append(head);
+  if (error || !chart) {
+    chartPanel.append(el("p", "panel-error", error || "No chart is saved for this conversation."));
+    return;
+  }
+  chartPanel.append(el("p", "panel-note", "Read from your image and checked by the chart rules. Answers here use these facts."));
+
+  const basics = el("dl", "fact-grid");
+  for (const fact of chart.basics) {
+    const pair = el("div");
+    pair.append(el("dt", "", fact.label), el("dd", "", fact.value));
+    basics.append(pair);
+  }
+  chartPanel.append(basics);
+
+  if (chart.definition_groups.length) {
+    const groups = el("div", "groups");
+    chart.definition_groups.forEach((group, index) => {
+      const item = el("div", "group");
+      item.append(el("p", "group-label", `Group ${index + 1}`), tags(group.centers));
+      if (group.channels.length) {
+        // Each channel stays on one line; a hyphen must not split "10-57".
+        const line = el("p", "group-channels", "Channels ");
+        group.channels.forEach((channel, i) => line.append(el("span", "nowrap", channel), i < group.channels.length - 1 ? ", " : ""));
+        item.append(line);
+      }
+      groups.append(item);
+    });
+    chartPanel.append(panelSection("Definition groups", groups));
+  }
+  chartPanel.append(panelSection(`Channels (${chart.channels.length})`, tags(chart.channels, "tag mono")));
+  const centers = el("div", "centers");
+  centers.append(el("p", "group-label", "Defined"), tags(chart.defined_centers));
+  centers.append(el("p", "group-label", "Undefined"), tags(chart.undefined_centers, "tag muted"));
+  chartPanel.append(panelSection("Centers", centers));
+
+  const more = el("details", "answer-section");
+  more.append(el("summary", "", `Gates (${chart.gates.length}) and activations`));
+  more.append(tags(chart.gates, "tag mono muted"), activationTable(chart.activations));
+  chartPanel.append(more);
+}
+
+function setChartPanelOpen(open) {
+  chartPanel.hidden = !open;
+  chartBadge.setAttribute("aria-expanded", String(open));
+}
+
 /* Conversation view */
 
-function setConversation(next) {
+function setConversation(next, chart = null, chartError = null) {
   conversation = next;
   topbarTitle.textContent = next ? next.title : "New chat";
-  chartBadge.hidden = !(next && next.chart_name);
-  chartBadgeName.textContent = next && next.chart_name ? next.chart_name : "";
-  chartBadge.title = next && next.chart_name ? `Questions here use this chart: ${next.chart_name}` : "";
+  const named = !!(next && next.chart_name);
+  chartBadge.hidden = !named;
+  chartBadgeName.textContent = named ? next.chart_name : "";
+  chartBadge.title = named ? `Questions here use this chart: ${next.chart_name}. Show its saved facts.` : "";
+  if (named) renderChartPanel(chart, chartError);
+  else setChartPanelOpen(false);
   for (const item of historyList.children) item.classList.toggle("active", !!next && item.dataset.id === next.id);
   updateComposer();
 }
@@ -325,6 +410,7 @@ async function deleteConversation(entry) {
 
 function startNewChat() {
   view += 1;
+  setChartPanelOpen(false);
   setConversation(null);
   messages.replaceChildren();
   setEmpty(true);
@@ -342,7 +428,8 @@ async function openConversation(id) {
     refreshHistory();
     return;
   }
-  setConversation(data.conversation);
+  setChartPanelOpen(false);
+  setConversation(data.conversation, data.chart, data.chart_error);
   messages.replaceChildren();
   for (const message of data.messages) {
     messages.append(userMessage(message.question, message.chart_name), assistantMessage(message.answer));
@@ -398,7 +485,7 @@ async function send(text, file) {
 
   if (reply.ok && reply.data && reply.data.message) {
     pending.item.replaceWith(assistantMessage(reply.data.message.answer));
-    setConversation(reply.data.conversation);
+    setConversation(reply.data.conversation, reply.data.chart);
     if (!conversationId) history.replaceState(null, "", `#/c/${reply.data.conversation.id}`);
     if (file === selectedFile) clearFile();
     announce("Answer received.");
@@ -485,7 +572,19 @@ $("menu").addEventListener("click", () => {
 });
 $("scrim").addEventListener("click", closeSidebar);
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") closeSidebar();
+  if (event.key !== "Escape") return;
+  closeSidebar();
+  if (!chartPanel.hidden) {
+    setChartPanelOpen(false);
+    chartBadge.focus();
+  }
+});
+chartBadge.addEventListener("click", () => setChartPanelOpen(chartPanel.hidden));
+document.addEventListener("click", (event) => {
+  // A click anywhere outside the panel and its button closes the panel.
+  if (!chartPanel.hidden && !chartPanel.contains(event.target) && !chartBadge.contains(event.target)) {
+    setChartPanelOpen(false);
+  }
 });
 window.addEventListener("hashchange", route);
 

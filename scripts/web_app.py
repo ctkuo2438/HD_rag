@@ -26,6 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from markdown_it import MarkdownIt
 
 from human_design.rag.hybrid_index import HybridIndexError
+from human_design.reading.chart_context import build_chart_context, definition_groups
 from human_design.reading import (
     ChartImageQuestionRequest,
     ChartQuestionRequest,
@@ -44,6 +45,7 @@ from human_design.reading.history import MAX_TURNS
 from human_design.reading.models import AnswerResult, AnswerStatus, ConversationTurn
 from human_design.reading.pipeline import ReadingPipelineError
 from human_design.reading.query_builder import InvalidQuestionError, validate_query
+from human_design.vision.constants import PLANETARY_FIELDS
 from human_design.vision.models import BodyGraphExtractionResult
 
 _WEB = Path(__file__).resolve().parent / "web"
@@ -56,6 +58,7 @@ _OWNER_COOKIE = "hd_owner"
 _OWNER_ID = re.compile(r"[A-Za-z0-9_-]{43}")
 _OWNER_COOKIE_SECONDS = 365 * 24 * 60 * 60
 _CONVERSATION_ID = re.compile(r"[A-Za-z0-9_-]{22}")
+_BASIC_FIELDS = ("type", "authority", "profile", "strategy", "definition", "not_self_theme", "signature")
 _FACT_LABELS = {
     "type": "Type",
     "authority": "Authority",
@@ -130,6 +133,7 @@ class Owner:
 class Reply:
     conversation: Conversation
     message: Message
+    chart: dict[str, Any] | None = None
 
 
 def _display_name(name: str, suffix: str) -> str:
@@ -208,7 +212,70 @@ def answer_question(
     answer = stored_answer(result)
     saved_conversation = store.add_message(owner.id(), conversation_id, query, answer, chart=chart_ref)
     message = Message(query, None if chart_ref is None else chart_ref.name, answer, saved_conversation.updated_at)
-    return Reply(saved_conversation, message)
+    return Reply(saved_conversation, message, conversation_chart(store, owner.id(), saved_conversation))
+
+
+def conversation_view(store: ConversationStore, owner_id: str, conversation: Conversation) -> dict[str, Any]:
+    """A conversation with its messages and saved chart, for reopening it."""
+    view: dict[str, Any] = {
+        "conversation": public_conversation(conversation),
+        "messages": [public_message(m) for m in store.messages(owner_id, conversation.id)],
+        "chart": None,
+        "chart_error": None,
+    }
+    try:
+        view["chart"] = conversation_chart(store, owner_id, conversation)
+    except ConversationStoreError as exc:
+        # The history still opens, and the page says why the chart is missing.
+        view["chart_error"] = str(exc)
+    return view
+
+
+def conversation_chart(store: ConversationStore, owner_id: str, conversation: Conversation) -> dict[str, Any] | None:
+    """The saved chart of a conversation, summarized for the page, or None without one."""
+    if conversation.chart_digest is None or conversation.chart_name is None:
+        return None
+    chart = store.chart(owner_id, conversation.chart_digest)
+    return None if chart is None else chart_summary(conversation.chart_name, chart)
+
+
+def chart_summary(name: str, chart: BodyGraphExtractionResult) -> dict[str, Any]:
+    """The facts the model can use for this chart, grouped for display.
+
+    Built from the same projection as the prompt, so values the rules could not
+    derive, such as an unresolved Authority, are left out here too.
+    """
+    facts = build_chart_context(chart).facts
+
+    def values(field: str) -> list[Any]:
+        return [fact.value for fact in facts if fact.field == field]
+
+    activations = {
+        column: [
+            {"planet": planet.replace("_", " ").title(), "value": f"{activation.gate}.{activation.line}"}
+            for planet in PLANETARY_FIELDS
+            if (activation := getattr(getattr(chart.raw_vision, column), planet)) is not None
+        ]
+        for column in ("personality", "design")
+    }
+    return {
+        "name": name,
+        "basics": [
+            {"label": _FACT_LABELS[fact.field], "value": str(fact.value)}
+            for field in _BASIC_FIELDS
+            for fact in facts
+            if fact.field == field
+        ],
+        "definition_groups": [
+            {"centers": list(centers), "channels": list(channels)}
+            for centers, channels in definition_groups(chart.derived_chart_data.active_channels)
+        ],
+        "channels": values("active_channel"),
+        "defined_centers": values("defined_center"),
+        "undefined_centers": values("undefined_center"),
+        "gates": values("active_gate"),
+        "activations": activations,
+    }
 
 
 def stored_answer(answer: AnswerResult) -> dict[str, Any]:
@@ -311,7 +378,11 @@ def _answer_response(
             question, upload, conversation_id or None, owner=owner, store=store, new_pipeline=new_pipeline
         )
         return JSONResponse(
-            {"conversation": public_conversation(reply.conversation), "message": public_message(reply.message)}
+            {
+                "conversation": public_conversation(reply.conversation),
+                "message": public_message(reply.message),
+                "chart": reply.chart,
+            }
         )
     except InvalidQuestionError:
         return _error(400, _INVALID_QUESTION)
@@ -378,11 +449,7 @@ def create_app(store: ConversationStore, pipeline_factory: Callable[[], ReadingP
         found = owned(request, conversation_id)
         if found is None:
             return _error(404, _UNKNOWN_CONVERSATION)
-        owner_id, conversation = found
-        messages = store.messages(owner_id, conversation.id)
-        return JSONResponse(
-            {"conversation": public_conversation(conversation), "messages": [public_message(m) for m in messages]}
-        )
+        return JSONResponse(conversation_view(store, *found))
 
     @app.delete("/api/conversations/{conversation_id}")
     def delete_conversation(request: Request, conversation_id: str) -> Response:

@@ -1,5 +1,7 @@
 """Project validated Phase 2 facts without raw visual evidence or private metadata."""
 
+from collections.abc import Iterable
+
 from human_design.reading.models import ChartContext, ChartFact
 from human_design.vision.constants import (
     ALL_CHANNELS,
@@ -14,6 +16,18 @@ from human_design.vision.models import BodyGraphExtractionResult
 
 class InvalidChartError(ValueError):
     """Phase 2 validation prevents use of this chart for personalized retrieval."""
+
+
+def definition_groups(active_channels: Iterable[str]) -> tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]:
+    """Each connected group of defined Centers with the active Channels inside it.
+
+    Uses the same rule that counts the groups for the Definition label.
+    """
+    channels = set(active_channels)
+    return tuple(
+        (group, tuple(c for c in ALL_CHANNELS if c in channels and set(CHANNEL_TO_CENTERS[c]) <= set(group)))
+        for group in derive_definition_groups(c for c in ALL_CHANNELS if c in channels)
+    )
 
 
 def build_chart_context(bodygraph_result: BodyGraphExtractionResult) -> ChartContext:
@@ -31,10 +45,7 @@ def build_chart_context(bodygraph_result: BodyGraphExtractionResult) -> ChartCon
     ]
     # The groups behind the Definition label, from the same rule that counts them,
     # so an answer can name them without inferring how channels join centers.
-    for number, group in enumerate(derive_definition_groups(derived.active_channels), 1):
-        channels = [
-            c for c in ALL_CHANNELS if c in derived.active_channels and set(CHANNEL_TO_CENTERS[c]) <= set(group)
-        ]
+    for number, (group, channels) in enumerate(definition_groups(derived.active_channels), 1):
         facts.append(
             ChartFact(
                 "definition_group",

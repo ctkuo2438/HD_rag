@@ -44,13 +44,17 @@
           </svg>
         </button>
         <h1 class="topbar-title" id="topbar-title">New chat</h1>
-        <span class="chart-badge" id="chart-badge" hidden>
+        <button type="button" class="chart-badge" id="chart-badge" aria-expanded="false" aria-controls="chart-panel" hidden>
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 2.8 20 7.4v9.2l-8 4.6-8-4.6V7.4z"/>
           </svg>
           <span id="chart-badge-name"></span>
-        </span>
+          <svg class="chevron" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m6 9 6 6 6-6"/>
+          </svg>
+        </button>
       </header>
+      <aside class="chart-panel" id="chart-panel" aria-label="Your saved chart" hidden></aside>
 
       <div class="thread" id="thread">
         <section class="welcome" id="welcome">
