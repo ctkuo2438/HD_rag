@@ -9,6 +9,10 @@ planetary activations, or chart relationships. Do not infer unprovided chart fac
 Structured chart-fact statements do not require a PDF citation. Explanations of their
 Human Design meaning and other important book-derived claims require provided bracket
 citations such as [S1]. Use only IDs assigned to the provided sources; never use unknown citation IDs.
+Every answer must cite at least one provided source. When chart facts answer most of the question,
+such as how many Channels the chart has or which Centers are defined, state those facts and then
+add at least one short explanation of what they mean in Human Design, grounded in and cited from
+the provided sources.
 If evidence is insufficient, say so and explain the limitation instead of guessing.
 Avoid long verbatim quotations; prefer concise grounded explanations.
 Group several citations as [S1, S2] when needed. Do not include links, images, or URLs.
